@@ -1,0 +1,20 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion>
+<parent><groupId>com.medslot</groupId><artifactId>medslot-backend</artifactId><version>0.0.1-SNAPSHOT</version></parent>
+<artifactId>medslot-infrastructure</artifactId>
+<properties><exec.mainClass>com.medslot.infrastructure.database.DatabaseMigrations</exec.mainClass></properties>
+<dependencies>
+<dependency><groupId>com.rabbitmq</groupId><artifactId>amqp-client</artifactId></dependency>
+<dependency><groupId>org.springframework.security</groupId><artifactId>spring-security-crypto</artifactId></dependency>
+<dependency><groupId>org.springframework</groupId><artifactId>spring-jdbc</artifactId></dependency>
+<dependency><groupId>org.flywaydb</groupId><artifactId>flyway-core</artifactId></dependency>
+<dependency><groupId>org.flywaydb</groupId><artifactId>flyway-database-postgresql</artifactId></dependency>
+<dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId></dependency>
+<dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><scope>test</scope></dependency>
+</dependencies>
+<build><plugins><plugin><groupId>org.codehaus.mojo</groupId><artifactId>exec-maven-plugin</artifactId><version>3.5.0</version>
+<configuration><mainClass>${exec.mainClass}</mainClass></configuration>
+</plugin></plugins></build>
+<profiles><profile><id>postgres-it</id><build><plugins><plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-failsafe-plugin</artifactId>
+<executions><execution><goals><goal>integration-test</goal><goal>verify</goal></goals></execution></executions>
+</plugin></plugins></build></profile></profiles>
+</project>

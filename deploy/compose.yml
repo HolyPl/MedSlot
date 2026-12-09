@@ -1,0 +1,24 @@
+services:
+  postgres:
+    image: postgres:17.9-alpine3.23
+    environment:
+      POSTGRES_DB: medslot
+      POSTGRES_USER: medslot
+      POSTGRES_PASSWORD_FILE: /run/secrets/pg_password
+    secrets: [pg_password]
+    ports:
+      - "127.0.0.1:${PG_PORT:-55432}:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U medslot -d medslot"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    mem_limit: 512m
+secrets:
+  pg_password:
+    file: ./.secrets/pg_password
+volumes:
+  pg_data:
+

@@ -1,0 +1,4 @@
+# Preserve native launch script line endings across Windows and Unix checkouts.
+/backend/mvnw text eol=lf
+/backend/mvnw.cmd text eol=crlf
+/backend/.mvn/wrapper/maven-wrapper.properties text eol=lf

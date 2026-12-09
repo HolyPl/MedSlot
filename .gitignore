@@ -1,0 +1,10 @@
+# Local byte-for-byte safety copies; never commit backup contents.
+/.local-protection/
+# Build output and machine-local secrets.
+**/target/
+.env
+.env.*
+!.env.example
+*.log
+**/__pycache__/
+/deploy/.secrets/

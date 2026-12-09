@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "eventId": "evt-synthetic-001",
+  "tenantId": "tenant-synthetic-1",
+  "aggregateType": "APPOINTMENT",
+  "aggregateId": "appt-synthetic-1",
+  "aggregateVersion": 19,
+  "eventType": "AppointmentCancelled",
+  "payloadVersion": 1,
+  "occurredAt": "2026-12-08T02:00:00Z",
+  "correlationId": "corr-synthetic-1",
+  "causationType": "OPERATION",
+  "causationId": "op-synthetic-1",
+  "payload": {
+    "appointmentId": "appt-synthetic-1",
+    "operationRef": "op-synthetic-1",
+    "changeSetRef": "change-synthetic-1"
+  }
+}

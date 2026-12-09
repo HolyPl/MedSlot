@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "K4 envelope executable DRAFT 0.2 — structure only",
+  "$comment": "NOT FROZEN. Base checks do not establish registered event types, tenant authority or transactional delivery. Proposed fields are optional in base; proposed-draft profile requires them. Additional properties deliberately unconstrained pending compatibility review.",
+  "type": "object",
+  "required": ["schemaVersion", "eventId", "tenantId", "aggregateType", "aggregateId", "aggregateVersion", "eventType", "occurredAt", "correlationId", "causationId", "payload"],
+  "properties": {
+    "schemaVersion": {"type": "integer", "const": 1},
+    "eventId": {"$ref": "#/$defs/nonBlank"},
+    "tenantId": {"$ref": "#/$defs/nonBlank"},
+    "aggregateType": {"$ref": "#/$defs/nonBlank"},
+    "aggregateId": {"$ref": "#/$defs/nonBlank"},
+    "aggregateVersion": {"type": "integer", "minimum": 1},
+    "eventType": {"$ref": "#/$defs/nonBlank"},
+    "occurredAt": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$(?![\\s\\S])",
+      "format": "medslot-utc-instant-draft",
+      "$comment": "Calendar validated by local Python FormatChecker; custom format is not portable without equivalent checker. No leap-second support in this draft profile."
+    },
+    "correlationId": {"$ref": "#/$defs/nonBlank"},
+    "causationId": {"$ref": "#/$defs/nonBlank"},
+    "traceparent": {"$ref": "#/$defs/nonBlank"},
+    "payloadVersion": {"type": "integer", "minimum": 1, "$comment": "PROPOSED optional extension in base"},
+    "causationType": {"type": "string", "enum": ["OPERATION", "EVENT"], "$comment": "PROPOSED optional extension in base"},
+    "payload": {
+      "type": "object",
+      "properties": {"operationRef": {"$ref": "#/$defs/nonBlank"}},
+      "$comment": "No event-specific payload registry is frozen; this is not payload business validation."
+    }
+  },
+  "$defs": {
+    "nonBlank": {"type": "string", "minLength": 1, "pattern": "\\S"},
+    "proposedFields": {
+      "$comment": "DRAFT only: requirements from unapproved K4 0.2; never enable silently as a production contract.",
+      "required": ["payloadVersion", "causationType"],
+      "properties": {"payload": {"required": ["operationRef"]}}
+    }
+  }
+}

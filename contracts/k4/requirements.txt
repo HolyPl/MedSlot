@@ -1,0 +1,2 @@
+# Tested with Python 3.9.13. Existing runtime, no package installation performed.
+jsonschema==4.16.0

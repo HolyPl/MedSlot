@@ -1,0 +1,29 @@
+services:
+  rabbitmq:
+    image: rabbitmq:4.4.1-alpine
+    hostname: medslot-rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: medslot
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        export RABBITMQ_DEFAULT_PASS="$$(cat /run/secrets/mq_password)"
+        exec docker-entrypoint.sh rabbitmq-server
+    secrets: [mq_password]
+    ports:
+      - "127.0.0.1:${MQ_PORT:-55672}:5672"
+    volumes:
+      - mq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_running"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+    mem_limit: 768m
+secrets:
+  mq_password:
+    file: ./.secrets/mq_password
+volumes:
+  mq_data:
