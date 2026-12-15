@@ -15,6 +15,10 @@ class HealthEndpointTest {
     @Autowired
     private TestRestTemplate http;
 
+    @Test void apiDocumentationIsDisabledByDefault() {
+        assertThat(http.getForEntity("/v3/api-docs",String.class).getStatusCode()).isNotEqualTo(HttpStatus.OK);
+        assertThat(http.getForEntity("/swagger-ui/index.html",String.class).getStatusCode()).isNotEqualTo(HttpStatus.OK);
+    }
     @Test
     void healthReportsUpWithoutExposingComponents() {
         var response = http.getForEntity("/actuator/health", JsonNode.class);

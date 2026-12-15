@@ -10,6 +10,201 @@ import org.springframework.transaction.support.TransactionTemplate;
 import static org.junit.jupiter.api.Assertions.*;
 
 class DatabaseMigrationIT {
+    @Test void fulfillmentUpgradePreservesV40HoldReceiptsAndEnforcesActualUsageConstraints() {
+        var ds = DatabaseMigrations.environmentDataSource();
+        var jdbc = new JdbcTemplate(ds);
+        var schema = "fulfill_upgrade_" + UUID.randomUUID().toString().replace("-", "");
+        try {
+            Flyway.configure().dataSource(ds).schemas(schema).defaultSchema(schema)
+                .locations("classpath:db/migration", "classpath:db/outbox").target("40").cleanDisabled(true).load().migrate();
+            UUID tenant = UUID.randomUUID(), principal = UUID.randomUUID(), patient = UUID.randomUUID(),
+                dept = UUID.randomUUID(), room = UUID.randomUUID(), exam = UUID.randomUUID(),
+                rule = UUID.randomUUID(), order = UUID.randomUUID(), item = UUID.randomUUID(),
+                hold = UUID.randomUUID(), plan = UUID.randomUUID(), receiptKey = UUID.randomUUID();
+            jdbc.update("INSERT INTO " + schema + ".tenant(id,tenant_key,name) VALUES (?,'v41-upg','V41 Upgrade')", tenant);
+            jdbc.update("INSERT INTO " + schema + ".principal(id,tenant_id,username,password_hash) VALUES (?,?,'p1','unused')", principal, tenant);
+            jdbc.update("INSERT INTO " + schema + ".patient(id,tenant_id,code,name) VALUES (?,?,'pat1','Pat 1')", patient, tenant);
+            jdbc.update("INSERT INTO " + schema + ".department(id,tenant_id,code,name) VALUES (?,?,'img','Img')", dept, tenant);
+            jdbc.update("INSERT INTO " + schema + ".exam_room(id,tenant_id,department_id,code,name) VALUES (?,?,?,'r1','R1')", room, tenant, dept);
+            jdbc.update("INSERT INTO " + schema + ".exam_item(id,tenant_id,code,name,category_code,description) VALUES (?,?,'ex1','Ex1','img','')", exam, tenant);
+            jdbc.update("INSERT INTO " + schema + ".exam_rule_snapshot(tenant_id,id,exam_item_id,source_version,format_version,payload,digest,published_by,change_reason) VALUES (?,?,?,1,2,'{\"formatVersion\":2}',?,?, 'v1')",
+                tenant, rule, exam, "a".repeat(64), principal);
+            jdbc.update("INSERT INTO " + schema + ".exam_order(tenant_id,id,patient_id,created_by) VALUES (?,?,?,?)", tenant, order, patient, principal);
+            jdbc.update("INSERT INTO " + schema + ".exam_order_item(tenant_id,order_id,id,exam_item_id) VALUES (?,?,?,?)", tenant, order, item, exam);
+            jdbc.update("INSERT INTO " + schema + ".exam_order_revision(tenant_id,order_id,revision,created_by) VALUES (?,?,1,?)", tenant, order, principal);
+            jdbc.update("INSERT INTO " + schema + ".exam_order_rule_binding(tenant_id,order_id,revision,item_id,exam_item_id,rule_ref) VALUES (?,?,1,?,?,?)", tenant, order, item, exam, rule);
+            jdbc.update("INSERT INTO " + schema + ".booking_hold(tenant_id,id,principal_id,patient_id,order_id,order_revision,plan_id,plan_digest,canonical_plan,created_at,expires_at,state,version) VALUES (?,?,?,?,?,1,?,?,'{\"version\":\"v1\"}',clock_timestamp(),clock_timestamp()+interval '1 hour','HELD',1)",
+                tenant, hold, principal, patient, order, plan, "b".repeat(64));
+            jdbc.update("INSERT INTO " + schema + ".operation_receipt(tenant_id,principal_id,operation_type,idempotency_key,request_digest,hold_id,result_payload) VALUES (?,?,'CREATE_HOLD',?,?,?,'{\"holdId\":\"x\"}')",
+                tenant, principal, receiptKey, "c".repeat(64), hold);
+
+            DatabaseMigrations.configure(ds, schema).migrate();
+
+            // Existing V40 HELD row & receipt preserved intact.
+            assertEquals("HELD", jdbc.queryForObject("SELECT state FROM " + schema + ".booking_hold WHERE tenant_id=? AND id=?", String.class, tenant, hold));
+            assertNull(jdbc.queryForObject("SELECT confirmed_at FROM " + schema + ".booking_hold WHERE tenant_id=? AND id=?", java.sql.Timestamp.class, tenant, hold));
+            assertEquals("CREATE_HOLD", jdbc.queryForObject("SELECT operation_type FROM " + schema + ".operation_receipt WHERE tenant_id=? AND idempotency_key=?", String.class, tenant, receiptKey));
+
+            // CONFIRMED without confirmed_at rejected by DB constraint.
+            assertThrows(org.springframework.dao.DataIntegrityViolationException.class, () ->
+                jdbc.update("UPDATE " + schema + ".booking_hold SET state='CONFIRMED' WHERE tenant_id=? AND id=?", tenant, hold));
+        } finally {
+            jdbc.execute("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
+        }
+    }
+
+    @Test void bookingHoldUpgradeBackfillsBalancesPreservesUsageOnQuotaIncreaseAndEnforcesConstraints() {
+        var ds = DatabaseMigrations.environmentDataSource();
+        var jdbc = new JdbcTemplate(ds);
+        var schema = "hold_upgrade_" + UUID.randomUUID().toString().replace("-", "");
+        try {
+            Flyway.configure().dataSource(ds).schemas(schema).defaultSchema(schema)
+                .locations("classpath:db/migration", "classpath:db/outbox").target("39").cleanDisabled(true).load().migrate();
+            UUID tenant = UUID.randomUUID(), dept = UUID.randomUUID(), room = UUID.randomUUID(),
+                cons = UUID.randomUUID(), bucket = UUID.randomUUID();
+            jdbc.update("INSERT INTO " + schema + ".tenant(id,tenant_key,name) VALUES (?,'hold-upg','Hold Upgrade')", tenant);
+            jdbc.update("INSERT INTO " + schema + ".department(id,tenant_id,code,name) VALUES (?,?,'imaging','Imaging')", dept, tenant);
+            jdbc.update("INSERT INTO " + schema + ".exam_room(id,tenant_id,department_id,code,name) VALUES (?,?,?,'r1','Room 1')", room, tenant, dept);
+            jdbc.update("INSERT INTO " + schema + ".consumable_resource(tenant_id,id,department_id,code,name,quantity_unit,initial_quantity) VALUES (?,?,?,'dye','Dye','ml',10)",
+                tenant, cons, dept);
+            jdbc.update("INSERT INTO " + schema + ".resource_quota_bucket(tenant_id,id,resource_kind,resource_id,business_date,zone_id,general_capacity,reserved_capacity) VALUES (?,?,'ROOM',?,DATE '2030-03-10','UTC',5,2)",
+                tenant, bucket, room);
+
+            DatabaseMigrations.configure(ds, schema).migrate();
+
+            // 1. Existing V39 definitions backfilled to 0/0 version=1.
+            var sb = jdbc.queryForMap("SELECT reserved,consumed,version FROM " + schema + ".stock_balance WHERE tenant_id=? AND consumable_id=?", tenant, cons);
+            assertEquals(0L, ((Number) sb.get("reserved")).longValue());
+            assertEquals(0L, ((Number) sb.get("consumed")).longValue());
+            assertEquals(1L, ((Number) sb.get("version")).longValue());
+            var qb = jdbc.queryForMap("SELECT general_held,general_used,version FROM " + schema + ".quota_balance WHERE tenant_id=? AND bucket_id=?", tenant, bucket);
+            assertEquals(0L, ((Number) qb.get("general_held")).longValue());
+            assertEquals(0L, ((Number) qb.get("general_used")).longValue());
+            assertEquals(1L, ((Number) qb.get("version")).longValue());
+
+            // 2. New consumable and quota definitions automatically initialize balance rows in same transaction.
+            UUID cons2 = UUID.randomUUID(), bucket2 = UUID.randomUUID();
+            jdbc.update("INSERT INTO " + schema + ".consumable_resource(tenant_id,id,department_id,code,name,quantity_unit,initial_quantity) VALUES (?,?,?,'dye-2','Dye 2','ml',7)",
+                tenant, cons2, dept);
+            jdbc.update("INSERT INTO " + schema + ".resource_quota_bucket(tenant_id,id,resource_kind,resource_id,business_date,zone_id,general_capacity,reserved_capacity) VALUES (?,?,'CONSUMABLE',?,DATE '2030-03-10','UTC',7,0)",
+                tenant, bucket2, cons2);
+            assertEquals(1L, jdbc.queryForObject("SELECT version FROM " + schema + ".stock_balance WHERE tenant_id=? AND consumable_id=?", Long.class, tenant, cons2));
+            assertEquals(1L, jdbc.queryForObject("SELECT version FROM " + schema + ".quota_balance WHERE tenant_id=? AND bucket_id=?", Long.class, tenant, bucket2));
+
+            // 3. Quota capacity increase updates definition version while preserving balance usage and version.
+            jdbc.update("UPDATE " + schema + ".quota_balance SET general_held=2,version=2 WHERE tenant_id=? AND bucket_id=?", tenant, bucket);
+            jdbc.update("UPDATE " + schema + ".resource_quota_bucket SET general_capacity=8,version=version+1 WHERE tenant_id=? AND id=?", tenant, bucket);
+            assertEquals(2L, jdbc.queryForObject("SELECT version FROM " + schema + ".resource_quota_bucket WHERE tenant_id=? AND id=?", Long.class, tenant, bucket));
+            var qbAfter = jdbc.queryForMap("SELECT general_held,general_used,version FROM " + schema + ".quota_balance WHERE tenant_id=? AND bucket_id=?", tenant, bucket);
+            assertEquals(2L, ((Number) qbAfter.get("general_held")).longValue());
+            assertEquals(2L, ((Number) qbAfter.get("version")).longValue());
+
+            // 4. Negative balances and cross-tenant FK rejected by DB constraints.
+            assertThrows(org.springframework.dao.DataIntegrityViolationException.class, () ->
+                jdbc.update("UPDATE " + schema + ".stock_balance SET reserved=-1 WHERE tenant_id=? AND consumable_id=?", tenant, cons));
+            assertThrows(org.springframework.dao.DataIntegrityViolationException.class, () ->
+                jdbc.update("UPDATE " + schema + ".quota_balance SET general_held=-1 WHERE tenant_id=? AND bucket_id=?", tenant, bucket));
+            assertThrows(org.springframework.dao.DataIntegrityViolationException.class, () ->
+                jdbc.update("INSERT INTO " + schema + ".stock_balance(tenant_id,consumable_id) VALUES (?,?)", UUID.randomUUID(), cons));
+        } finally {
+            jdbc.execute("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
+        }
+    }
+
+    @Test void resourceConfigurationUpgradePreservesHistoricalRuleAndPhysicalIdentity(){
+        var ds=DatabaseMigrations.environmentDataSource();var jdbc=new JdbcTemplate(ds);
+        var schema="configuration_upgrade_"+UUID.randomUUID().toString().replace("-","");
+        try{
+            Flyway.configure().dataSource(ds).schemas(schema).defaultSchema(schema).locations("classpath:db/migration","classpath:db/outbox").target("38").cleanDisabled(true).load().migrate();
+            UUID tenant=UUID.randomUUID(),principal=UUID.randomUUID(),department=UUID.randomUUID(),room=UUID.randomUUID(),exam=UUID.randomUUID(),rule=UUID.randomUUID();
+            jdbc.update("INSERT INTO "+schema+".tenant(id,tenant_key,name) VALUES (?,'configuration-upgrade','Synthetic')",tenant);
+            jdbc.update("INSERT INTO "+schema+".principal(id,tenant_id,username,password_hash) VALUES (?,?,'admin','synthetic-unused')",principal,tenant);
+            jdbc.update("INSERT INTO "+schema+".department(id,tenant_id,code,name) VALUES (?,?,'imaging','Synthetic')",department,tenant);
+            jdbc.update("INSERT INTO "+schema+".exam_room(id,tenant_id,department_id,code,name) VALUES (?,?,?,'room-01','Synthetic')",room,tenant,department);
+            jdbc.update("INSERT INTO "+schema+".exam_item(id,tenant_id,code,name,category_code,description) VALUES (?,?,'exam-01','Synthetic','imaging','')",exam,tenant);
+            jdbc.update("INSERT INTO "+schema+".exam_rule_snapshot(tenant_id,id,exam_item_id,source_version,format_version,payload,digest,published_by,change_reason) VALUES (?,?,?,1,1,'{\"formatVersion\":1}',?,?, 'old immutable rule')",tenant,rule,exam,"a".repeat(64),principal);
+            DatabaseMigrations.configure(ds,schema).migrate();
+            assertEquals(room,jdbc.queryForObject("SELECT id FROM "+schema+".resource_capacity_unit WHERE tenant_id=? AND resource_id=? AND unit_index=1",UUID.class,tenant,room));
+            assertEquals(1,jdbc.queryForObject("SELECT format_version FROM "+schema+".exam_rule_snapshot WHERE tenant_id=? AND id=?",Integer.class,tenant,rule));
+            assertEquals("old immutable rule",jdbc.queryForObject("SELECT change_reason FROM "+schema+".exam_rule_snapshot WHERE tenant_id=? AND id=?",String.class,tenant,rule));
+        }finally{jdbc.execute("DROP SCHEMA IF EXISTS "+schema+" CASCADE");}
+    }
+    @Test void staffAccountsUpgradePreservesAdminsAndRevokesOldSessions() {
+        var ds=DatabaseMigrations.environmentDataSource();var jdbc=new JdbcTemplate(ds);
+        var schema="account_upgrade_"+UUID.randomUUID().toString().replace("-", "");
+        try {
+            Flyway.configure().dataSource(ds).schemas(schema).defaultSchema(schema).locations("classpath:db/migration","classpath:db/outbox").target("22").cleanDisabled(true).load().migrate();
+            var tenant=UUID.randomUUID();var principal=UUID.randomUUID();
+            jdbc.update("INSERT INTO "+schema+".tenant(id,tenant_key,name) VALUES (?,?,?)",tenant,"upgrade-account","Synthetic");
+            jdbc.update("INSERT INTO "+schema+".principal(id,tenant_id,username,password_hash,role) VALUES (?,?,?,?,'ADMIN')",principal,tenant,"admin","unchanged-hash");
+            jdbc.update("INSERT INTO "+schema+".auth_session(token_hash,tenant_id,principal_id,expires_at) VALUES (?,?,?,clock_timestamp()+interval '1 hour')","a".repeat(64),tenant,principal);
+            DatabaseMigrations.configure(ds,schema).migrate();
+            assertEquals("ADMIN",jdbc.queryForObject("SELECT role FROM "+schema+".principal_role WHERE principal_id=?",String.class,principal));
+            assertEquals("unchanged-hash",jdbc.queryForObject("SELECT password_hash FROM "+schema+".principal WHERE id=?",String.class,principal));
+            assertEquals(1L,jdbc.queryForObject("SELECT version FROM "+schema+".principal WHERE id=?",Long.class,principal));
+            assertNotNull(jdbc.queryForObject("SELECT revoked_at FROM "+schema+".auth_session WHERE token_hash=?",java.sql.Timestamp.class,"a".repeat(64)));
+        } finally {jdbc.execute("DROP SCHEMA IF EXISTS "+schema+" CASCADE");}
+    }
+    @Test void patientVersionUpgradePreservesExistingPatient() {
+        var ds=DatabaseMigrations.environmentDataSource();var jdbc=new JdbcTemplate(ds);
+        var schema="patient_version_upgrade_"+UUID.randomUUID().toString().replace("-", "");
+        try {
+            Flyway.configure().dataSource(ds).schemas(schema).defaultSchema(schema).locations("classpath:db/migration","classpath:db/outbox").target("20").cleanDisabled(true).load().migrate();
+            var tenantId=UUID.randomUUID();var deptId=UUID.randomUUID();var id=UUID.randomUUID();
+            jdbc.update("INSERT INTO "+schema+".tenant(id,tenant_key,name) VALUES (?,?,?)",tenantId,"old-equipment","Old Center");
+            jdbc.update("INSERT INTO "+schema+".department(id,tenant_id,code,name) VALUES (?,?,?,?)",deptId,tenantId,"imaging","Imaging");
+            jdbc.update("INSERT INTO "+schema+".patient(id,tenant_id,code,name) VALUES (?,?,?,?)",id,tenantId,"ct-01","Original");
+            DatabaseMigrations.configure(ds,schema).migrate();
+            var asset=jdbc.queryForMap("SELECT * FROM "+schema+".patient WHERE id=?",id);
+            assertEquals(1L,((Number)asset.get("version")).longValue());assertEquals("Original",asset.get("name"));assertEquals("ct-01",asset.get("code"));assertEquals(tenantId,asset.get("tenant_id"));
+            assertThrows(org.springframework.dao.DataIntegrityViolationException.class,()->jdbc.update("UPDATE "+schema+".patient SET version=0 WHERE id=?",id));
+        } finally {jdbc.execute("DROP SCHEMA IF EXISTS "+schema+" CASCADE");}
+    }
+    @Test void staffVersionUpgradePreservesExistingStaff() {
+        var ds=DatabaseMigrations.environmentDataSource();var jdbc=new JdbcTemplate(ds);
+        var schema="staff_version_upgrade_"+UUID.randomUUID().toString().replace("-", "");
+        try {
+            Flyway.configure().dataSource(ds).schemas(schema).defaultSchema(schema).locations("classpath:db/migration","classpath:db/outbox").target("15").cleanDisabled(true).load().migrate();
+            var tenantId=UUID.randomUUID();var deptId=UUID.randomUUID();var id=UUID.randomUUID();
+            jdbc.update("INSERT INTO "+schema+".tenant(id,tenant_key,name) VALUES (?,?,?)",tenantId,"old-equipment","Old Center");
+            jdbc.update("INSERT INTO "+schema+".department(id,tenant_id,code,name) VALUES (?,?,?,?)",deptId,tenantId,"imaging","Imaging");
+            jdbc.update("INSERT INTO "+schema+".staff_member(id,tenant_id,department_id,code,name) VALUES (?,?,?,?,?)",id,tenantId,deptId,"ct-01","Original");
+            DatabaseMigrations.configure(ds,schema).migrate();
+            var asset=jdbc.queryForMap("SELECT * FROM "+schema+".staff_member WHERE id=?",id);
+            assertEquals(1L,((Number)asset.get("version")).longValue());assertEquals("Original",asset.get("name"));assertEquals("ct-01",asset.get("code"));assertEquals(deptId,asset.get("department_id"));
+            assertThrows(org.springframework.dao.DataIntegrityViolationException.class,()->jdbc.update("UPDATE "+schema+".staff_member SET version=0 WHERE id=?",id));
+        } finally {jdbc.execute("DROP SCHEMA IF EXISTS "+schema+" CASCADE");}
+    }
+    @Test void roomVersionUpgradePreservesExistingRoom() {
+        var ds=DatabaseMigrations.environmentDataSource();var jdbc=new JdbcTemplate(ds);
+        var schema="room_version_upgrade_"+UUID.randomUUID().toString().replace("-", "");
+        try {
+            Flyway.configure().dataSource(ds).schemas(schema).defaultSchema(schema).locations("classpath:db/migration","classpath:db/outbox").target("11").cleanDisabled(true).load().migrate();
+            var tenantId=UUID.randomUUID();var deptId=UUID.randomUUID();var id=UUID.randomUUID();
+            jdbc.update("INSERT INTO "+schema+".tenant(id,tenant_key,name) VALUES (?,?,?)",tenantId,"old-equipment","Old Center");
+            jdbc.update("INSERT INTO "+schema+".department(id,tenant_id,code,name) VALUES (?,?,?,?)",deptId,tenantId,"imaging","Imaging");
+            jdbc.update("INSERT INTO "+schema+".exam_room(id,tenant_id,department_id,code,name) VALUES (?,?,?,?,?)",id,tenantId,deptId,"ct-01","Original");
+            DatabaseMigrations.configure(ds,schema).migrate();
+            var asset=jdbc.queryForMap("SELECT * FROM "+schema+".exam_room WHERE id=?",id);
+            assertEquals(1L,((Number)asset.get("version")).longValue());assertEquals("Original",asset.get("name"));assertEquals("ct-01",asset.get("code"));assertEquals(deptId,asset.get("department_id"));
+            assertThrows(org.springframework.dao.DataIntegrityViolationException.class,()->jdbc.update("UPDATE "+schema+".exam_room SET version=0 WHERE id=?",id));
+        } finally {jdbc.execute("DROP SCHEMA IF EXISTS "+schema+" CASCADE");}
+    }
+    @Test void equipmentVersionUpgradePreservesExistingAsset() {
+        var ds=DatabaseMigrations.environmentDataSource();var jdbc=new JdbcTemplate(ds);
+        var schema="equipment_upgrade_"+UUID.randomUUID().toString().replace("-", "");
+        try {
+            Flyway.configure().dataSource(ds).schemas(schema).defaultSchema(schema).locations("classpath:db/migration","classpath:db/outbox").target("9").cleanDisabled(true).load().migrate();
+            var tenantId=UUID.randomUUID();var deptId=UUID.randomUUID();var id=UUID.randomUUID();
+            jdbc.update("INSERT INTO "+schema+".tenant(id,tenant_key,name) VALUES (?,?,?)",tenantId,"old-equipment","Old Center");
+            jdbc.update("INSERT INTO "+schema+".department(id,tenant_id,code,name) VALUES (?,?,?,?)",deptId,tenantId,"imaging","Imaging");
+            jdbc.update("INSERT INTO "+schema+".equipment(id,tenant_id,department_id,code,name,type_code) VALUES (?,?,?,?,?,?)",id,tenantId,deptId,"ct-01","Original","ct");
+            DatabaseMigrations.configure(ds,schema).migrate();
+            var asset=jdbc.queryForMap("SELECT * FROM "+schema+".equipment WHERE id=?",id);
+            assertEquals(1L,((Number)asset.get("version")).longValue());assertEquals("Original",asset.get("name"));assertEquals("ct",asset.get("type_code"));assertEquals("ct-01",asset.get("code"));assertEquals(deptId,asset.get("department_id"));
+            assertThrows(org.springframework.dao.DataIntegrityViolationException.class,()->jdbc.update("UPDATE "+schema+".equipment SET version=0 WHERE id=?",id));
+        } finally {jdbc.execute("DROP SCHEMA IF EXISTS "+schema+" CASCADE");}
+    }
     @Test void versionMigrationPreservesExistingTenant() {
         var ds=DatabaseMigrations.environmentDataSource();
         var jdbc=new JdbcTemplate(ds);

@@ -60,3 +60,7 @@ $env:Path="$env:JAVA_HOME\bin;$env:Path"
 ```
 
 默认-Ppostgres-it verify不要求MQ；显式MQ测试按it.UUID创建/清理自己的拓扑。没有正式业务exchange/queue或消费者启用；不批准Job/K4。设计与[验证记录](../docs/验证记录/RabbitMQ公共接入验证.md)记录边界及手动帮助。
+
+当前C发布验证更新：C1-S03显式开启MQ的infra19项（MQ10）已通过，退出0/Skipped0，教材与证据见docs/验证记录/C1-S03-发布确认与失败重发.md。上文NOT RUN如描述早期时点仅为历史，不再代表当前C状态；A默认回归跳过MQ不否定该独立显式结果。
+
+2026-12-09 C1-S04公共汇总已合入：已核对C报告及消费设计/教材入口；C于19:31:52显式MQ infra退出0，34项全执行无跳过（当时DB6/Inbox14/store3/publisher10/事务1）。这是C执行证据，非A本轮默认构建的24项跳过结果；A随后新增迁移测试，不能混算计数。合成本地SQL效果保护切片已验证，非正式业务消费者、完整K4或Job；F15完整业务状态不升级。C2-S01未启动。

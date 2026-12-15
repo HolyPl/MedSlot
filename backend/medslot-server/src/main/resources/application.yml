@@ -2,6 +2,35 @@ spring:
   application:
     name: medslot-server
 
+medslot:
+  auth:
+    login:
+      max-failures: ${MEDSLOT_LOGIN_MAX_FAILURES:5}
+      window-seconds: ${MEDSLOT_LOGIN_WINDOW_SECONDS:900}
+      block-seconds: ${MEDSLOT_LOGIN_BLOCK_SECONDS:900}
+    session-retention-days: ${MEDSLOT_SESSION_RETENTION_DAYS:7}
+    cleanup:
+      enabled: ${MEDSLOT_AUTH_CLEANUP_ENABLED:true}
+      initial-delay-ms: ${MEDSLOT_AUTH_CLEANUP_INITIAL_DELAY_MS:300000}
+      fixed-delay-ms: ${MEDSLOT_AUTH_CLEANUP_FIXED_DELAY_MS:3600000}
+  search:
+    max-items: ${MEDSLOT_SEARCH_MAX_ITEMS:20}
+    max-window-seconds: ${MEDSLOT_SEARCH_MAX_WINDOW_SECONDS:604800}
+    max-enumerated-configurations: ${MEDSLOT_SEARCH_MAX_ENUMERATED_CONFIGURATIONS:2000}
+    max-selected-units: ${MEDSLOT_SEARCH_MAX_SELECTED_UNITS:20000}
+    max-interval-rows: ${MEDSLOT_SEARCH_MAX_INTERVAL_ROWS:200000}
+    max-output-start-domains: ${MEDSLOT_SEARCH_MAX_OUTPUT_START_DOMAINS:50000}
+    max-response-bytes: ${MEDSLOT_SEARCH_MAX_RESPONSE_BYTES:8388608}
+    sql-statement-timeout-ms: ${MEDSLOT_SEARCH_SQL_STATEMENT_TIMEOUT_MS:3000}
+    read-transaction-timeout-ms: ${MEDSLOT_SEARCH_READ_TRANSACTION_TIMEOUT_MS:5000}
+    computation-timeout-ms: ${MEDSLOT_SEARCH_COMPUTATION_TIMEOUT_MS:5000}
+
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
+
 server:
   address: ${SERVER_ADDRESS:127.0.0.1}
   port: ${SERVER_PORT:8080}

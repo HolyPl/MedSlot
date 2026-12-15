@@ -87,28 +87,37 @@ public final class FiniteBaselineScheduler {
         var input = List.copyOf(tasks);
         var edges = List.copyOf(dependencies);
         FiniteCandidateScheduler.validate(required, input, edges);
-        long began = clock.getAsLong();
-        return strategy == Strategy.INDEPENDENT_EARLIEST
-                ? independentEarliest(domainId, input, edges, budget, began)
-                : dagGreedy(domainId, input, edges, budget, began);
+        var guard = new SearchControl(clock, budget);
+        try {
+            return strategy == Strategy.INDEPENDENT_EARLIEST
+                    ? independentEarliest(domainId, input, edges, budget, guard)
+                    : dagGreedy(domainId, input, edges, budget, guard);
+        } catch (SearchControl.Stopped stop) {
+            return stop(Status.UNKNOWN, strategy, domainId, guard.attempts(), stop.reason, null);
+        }
     }
 
     private Result independentEarliest(String domainId, List<Task> tasks, List<Dependency> edges,
-                                       Budget budget, long began) {
+                                       Budget budget, SearchControl guard) {
         var ordered = new ArrayList<>(tasks);
         ordered.sort(Comparator.comparing(Task::id));
         var selected = new LinkedHashMap<String, Choice>();
         long attempts = 0;
         for (var task : ordered) {
-            if (Thread.currentThread().isInterrupted()) return stop(Status.UNKNOWN, Strategy.INDEPENDENT_EARLIEST, domainId, attempts, "INTERRUPTED", null);
-            if (elapsed(began, budget)) return stop(Status.UNKNOWN, Strategy.INDEPENDENT_EARLIEST, domainId, attempts, "TIME_BUDGET", null);
+            guard.checkpoint();
             // An empty supplied domain needs no attempt, so it is a strategy failure even under a zero attempt budget.
             if (task.choices().isEmpty()) return stop(Status.NOT_FOUND_BY_STRATEGY, Strategy.INDEPENDENT_EARLIEST, domainId, attempts, "NO_CANDIDATE_FOR_TASK", task.id());
             if (attempts >= budget.maxAttempts()) return stop(Status.UNKNOWN, Strategy.INDEPENDENT_EARLIEST, domainId, attempts, "ATTEMPT_BUDGET", null);
-            selected.put(task.id(), Collections.min(task.choices(), CHOICE_ORDER));
-            attempts++;
+            Choice earliest = null;
+            for (var candidate : task.choices()) {
+                guard.checkpoint();
+                if (earliest == null || CHOICE_ORDER.compare(candidate, earliest) < 0) earliest = candidate;
+            }
+            guard.checkpoint();
+            selected.put(task.id(), earliest);
+            attempts++; guard.attempted();
         }
-        var violations = new ArrayList<>(new FinitePlanTimeVerifier().verify(tasks, edges, selected));
+        var violations = new ArrayList<>(guard.checked(() -> new FinitePlanTimeVerifier().verify(tasks, edges, selected)));
         if (violations.isEmpty()) {
             return new Result(Status.FEASIBLE, Strategy.INDEPENDENT_EARLIEST, domainId, selected, attempts, "WITNESS_FOUND", null, List.of(), List.of());
         }
@@ -117,22 +126,23 @@ public final class FiniteBaselineScheduler {
     }
 
     private Result dagGreedy(String domainId, List<Task> tasks, List<Dependency> edges,
-                             Budget budget, long began) {
+                             Budget budget, SearchControl guard) {
         var order = topologicalOrder(tasks, edges);
         var selected = new LinkedHashMap<String, Choice>();
         long attempts = 0;
         for (var task : order) {
-            if (Thread.currentThread().isInterrupted()) return stop(Status.UNKNOWN, Strategy.DAG_GREEDY, domainId, attempts, "INTERRUPTED", null);
-            if (elapsed(began, budget)) return stop(Status.UNKNOWN, Strategy.DAG_GREEDY, domainId, attempts, "TIME_BUDGET", null);
+            guard.checkpoint();
             if (task.choices().isEmpty()) return stop(Status.NOT_FOUND_BY_STRATEGY, Strategy.DAG_GREEDY, domainId, attempts, "NO_CANDIDATE_FOR_TASK", task.id());
             var candidates = new ArrayList<>(task.choices());
             candidates.sort(CHOICE_ORDER);
             var rejections = new ArrayList<Rejection>();
             boolean placed = false;
             for (var candidate : candidates) {
+                guard.checkpoint();
                 if (attempts >= budget.maxAttempts()) return stop(Status.UNKNOWN, Strategy.DAG_GREEDY, domainId, attempts, "ATTEMPT_BUDGET", null);
-                attempts++;
-                var reason = rejectionReason(candidate, task.id(), selected, edges);
+                attempts++; guard.attempted();
+                var reason = rejectionReason(candidate, task.id(), selected, edges, guard);
+                guard.checkpoint();
                 if (reason == null) {
                     selected.put(task.id(), candidate);
                     placed = true;
@@ -140,12 +150,13 @@ public final class FiniteBaselineScheduler {
                 }
                 rejections.add(new Rejection(candidate.id(), reason));
             }
+            guard.checkpoint();
             if (!placed) {
                 return new Result(Status.NOT_FOUND_BY_STRATEGY, Strategy.DAG_GREEDY, domainId, Map.of(), attempts,
                         "NO_COMPATIBLE_CANDIDATE", task.id(), rejections, List.of());
             }
         }
-        var violations = new FinitePlanTimeVerifier().verify(tasks, edges, selected);
+        var violations = guard.checked(() -> new FinitePlanTimeVerifier().verify(tasks, edges, selected));
         if (!violations.isEmpty()) throw new IllegalStateException("greedy/verifier mismatch: " + violations);
         return new Result(Status.FEASIBLE, Strategy.DAG_GREEDY, domainId, selected, attempts, "WITNESS_FOUND", null, List.of(), List.of());
     }
@@ -176,18 +187,21 @@ public final class FiniteBaselineScheduler {
     }
 
     /** First incompatibility against the already selected prefix, or null when the candidate fits. */
-    private static String rejectionReason(Choice candidate, String taskId, Map<String, Choice> selected, List<Dependency> edges) {
+    private static String rejectionReason(Choice candidate, String taskId, Map<String, Choice> selected, List<Dependency> edges, SearchControl guard) {
         for (var entry : selected.entrySet()) {
+            guard.checkpoint();
             var otherId = entry.getKey();
             var other = entry.getValue();
             if (overlaps(candidate.service(), other.service())) return "PATIENT_OVERLAP:" + otherId;
             for (var resource : candidate.resources().entrySet()) {
+                guard.checkpoint();
                 var occupied = other.resources().get(resource.getKey());
                 if (occupied != null && overlaps(resource.getValue(), occupied)) {
                     return "RESOURCE_OVERLAP:" + resource.getKey() + ":" + otherId;
                 }
             }
             for (var edge : edges) {
+                guard.checkpoint();
                 if (edge.before().equals(taskId) && edge.after().equals(otherId)
                         && Duration.between(candidate.service().end(), other.service().start()).compareTo(edge.minimumGap()) < 0) {
                     return "DEPENDENCY_GAP:" + taskId + ":" + otherId;
@@ -205,9 +219,6 @@ public final class FiniteBaselineScheduler {
         return a.start().isBefore(b.end()) && b.start().isBefore(a.end());
     }
 
-    private boolean elapsed(long began, Budget budget) {
-        return clock.getAsLong() - began >= budget.maxSearchTime().toNanos();
-    }
 
     private static Result stop(Status status, Strategy strategy, String domainId, long attempts, String reason, String failedTaskId) {
         return new Result(status, strategy, domainId, Map.of(), attempts, reason, failedTaskId, List.of(), List.of());

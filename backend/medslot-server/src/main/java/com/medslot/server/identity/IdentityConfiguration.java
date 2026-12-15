@@ -15,23 +15,133 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.AnonymousAuthenticationFilter;
 import org.springframework.web.filter.OncePerRequestFilter;
+import org.springframework.scheduling.annotation.EnableScheduling;
 import java.util.List;
 
 @Configuration
 @Profile("identity")
+@EnableScheduling
 public class IdentityConfiguration {
- @Bean IdentityService identityService(@Value("${medslot.db.schema:medslot}") String schema) {
+ @Bean IdentityService identityService(@Value("${medslot.db.schema:medslot}") String schema,
+   @Value("${medslot.auth.login.max-failures:5}") int maxFailures,
+   @Value("${medslot.auth.login.window-seconds:900}") int windowSeconds,
+   @Value("${medslot.auth.login.block-seconds:900}") int blockSeconds,
+   @Value("${medslot.db.max-connections:32}") int maxConnections,
+   @Value("${medslot.db.acquire-timeout-ms:5000}") long acquireTimeoutMs,
+   BoundedDataSourceHolder holder) {
   if(!schema.matches("[a-z][a-z0-9_]{0,62}")) throw new IllegalArgumentException("Invalid schema");
   var ds=DatabaseMigrations.environmentDataSource();
   DatabaseMigrations.configure(ds,schema).migrate();
   ds.setCurrentSchema(schema+",public");
-  return new IdentityService(ds);
+  var bounded=boundedDataSource(ds,Math.max(1,maxConnections),Math.max(50L,acquireTimeoutMs),holder);
+  return new IdentityService(bounded,new IdentityService.LoginPolicy(maxFailures,windowSeconds,blockSeconds));
+ }
+
+ @Bean BoundedDataSourceHolder boundedDataSourceHolder() {
+  return new BoundedDataSourceHolder();
+ }
+
+ public static final class DbPoolOverloadedException extends RuntimeException {
+  public DbPoolOverloadedException(String message) { super(message); }
+  public DbPoolOverloadedException(String message, Throwable cause) { super(message, cause); }
+ }
+
+ public static final class BoundedDataSourceHolder {
+  private volatile java.util.concurrent.Semaphore permits;
+  private volatile int maxConnections;
+  private final java.util.concurrent.atomic.AtomicLong rejections = new java.util.concurrent.atomic.AtomicLong();
+  void attach(java.util.concurrent.Semaphore permits, int maxConnections) {
+   this.permits = permits;
+   this.maxConnections = maxConnections;
+  }
+  public int maxConnections() { return maxConnections; }
+  public int availablePermits() { return permits == null ? 0 : permits.availablePermits(); }
+  public long rejections() { return rejections.get(); }
+  void recordRejection() { rejections.incrementAndGet(); }
+ }
+
+ /**
+  * Bounded fair Semaphore DataSource proxy (D-M04-02 §2):
+  * - Bounded wait via tryAcquire(acquireTimeoutMs, MILLISECONDS); rejects with DbPoolOverloadedException (HTTP 503).
+  * - Restores interrupt flag cleanly on InterruptedException.
+  * - Releases each acquired permit at most once (AtomicBoolean) on Connection.close() or open failure.
+  */
+ public static javax.sql.DataSource boundedDataSource(javax.sql.DataSource delegate,int maxConnections,
+   long acquireTimeoutMs,BoundedDataSourceHolder holder) {
+  var permits=new java.util.concurrent.Semaphore(maxConnections,true);
+  if(holder!=null) holder.attach(permits,maxConnections);
+  return (javax.sql.DataSource)java.lang.reflect.Proxy.newProxyInstance(
+   javax.sql.DataSource.class.getClassLoader(),new Class<?>[]{javax.sql.DataSource.class},
+   (proxy,method,args)->{
+    if("getConnection".equals(method.getName())) {
+     boolean acquired;
+     try {
+      acquired=permits.tryAcquire(acquireTimeoutMs,java.util.concurrent.TimeUnit.MILLISECONDS);
+     } catch(InterruptedException ie) {
+      Thread.currentThread().interrupt();
+      if(holder!=null) holder.recordRejection();
+      throw new DbPoolOverloadedException("interrupted waiting for DB connection permit",ie);
+     }
+     if(!acquired) {
+      if(holder!=null) holder.recordRejection();
+      throw new DbPoolOverloadedException("DB connection pool exhausted after "+acquireTimeoutMs+"ms");
+     }
+     var released=new java.util.concurrent.atomic.AtomicBoolean(false);
+     try {
+      java.sql.Connection raw=(java.sql.Connection)method.invoke(delegate,args);
+      return java.lang.reflect.Proxy.newProxyInstance(
+       java.sql.Connection.class.getClassLoader(),new Class<?>[]{java.sql.Connection.class},
+       (cp,cm,ca)->{
+        if("close".equals(cm.getName())) {
+         try { return cm.invoke(raw,ca); }
+         finally { if(released.compareAndSet(false,true)) permits.release(); }
+        }
+        try { return cm.invoke(raw,ca); }
+        catch(java.lang.reflect.InvocationTargetException ite) { throw ite.getTargetException(); }
+       });
+     } catch(java.lang.reflect.InvocationTargetException ite) {
+      if(released.compareAndSet(false,true)) permits.release();
+      throw ite.getTargetException();
+     } catch(Throwable t) {
+      if(released.compareAndSet(false,true)) permits.release();
+      throw t;
+     }
+    }
+    try { return method.invoke(delegate,args); }
+    catch(java.lang.reflect.InvocationTargetException ite) { throw ite.getTargetException(); }
+   });
  }
  @Bean SecurityFilterChain identitySecurity(HttpSecurity http,IdentityService service) throws Exception {
   return http.csrf(c->c.disable()).sessionManagement(s->s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
    .requestCache(c->c.disable()).httpBasic(c->c.disable()).formLogin(c->c.disable())
    .authorizeHttpRequests(a->a.dispatcherTypeMatchers(DispatcherType.ERROR).permitAll().requestMatchers("/actuator/health/**").permitAll()
-    .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/auth/login").permitAll().anyRequest().authenticated())
+    .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/auth/login").permitAll()
+    .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/auth/logout").authenticated()
+    .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/auth/me").authenticated()
+    // EXAM_STAFF needs its own staff/department context; the service enforces object identity and department scope.
+    .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/tenants/*/departments/*").authenticated()
+    .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/tenants/*/departments/*/staff/*").authenticated()
+    // PATIENT can read only its own patient row; the service checks patientId.
+    .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/tenants/*/patients/*").authenticated()
+    .requestMatchers(org.springframework.http.HttpMethod.PUT,"/api/tenants/*/patients/me/password").authenticated()
+    // D-M04-01A/B + D-M04-02: PATIENT-self booking plan, hold, confirm, detail, history, cancel, reschedule, and receipt recovery.
+    .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/tenants/*/exam-orders/*/plans").hasRole("PATIENT")
+    .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/tenants/*/holds").hasRole("PATIENT")
+    .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/tenants/*/holds/*").hasRole("PATIENT")
+    .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/tenants/*/holds/*/confirm").hasRole("PATIENT")
+    .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/tenants/*/appointments").hasRole("PATIENT")
+    .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/tenants/*/appointments/*").hasRole("PATIENT")
+    .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/tenants/*/appointments/*/change-plans").hasRole("PATIENT")
+    .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/tenants/*/appointments/*/cancel").hasRole("PATIENT")
+    .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/tenants/*/appointments/*/reschedule").hasRole("PATIENT")
+    .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/tenants/*/booking-operations/*").hasRole("PATIENT")
+    .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/tenants/*/waitlist/entries").hasRole("PATIENT")
+    .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/tenants/*/waitlist/entries").hasRole("PATIENT")
+    .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/tenants/*/waitlist/entries/*").hasRole("PATIENT")
+    .requestMatchers(org.springframework.http.HttpMethod.DELETE,"/api/tenants/*/waitlist/entries/*").hasRole("PATIENT")
+    .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/tenants/*/waitlist/offers/*/accept").hasRole("PATIENT")
+    .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/tenants/*/waitlist/offers/*/decline").hasRole("PATIENT")
+    .anyRequest().hasRole("ADMIN"))
    .exceptionHandling(e->e.authenticationEntryPoint((q,r,x)->r.sendError(401)).accessDeniedHandler((q,r,x)->r.sendError(403)))
    .addFilterBefore(new OncePerRequestFilter() {
     protected void doFilterInternal(HttpServletRequest q,HttpServletResponse r,FilterChain chain) throws ServletException,IOException {
@@ -40,7 +150,9 @@ public class IdentityConfiguration {
       try {
        if(!header.startsWith("Bearer ")) throw new IdentityService.Denied();
        var actor=service.authenticate(header.substring(7));
-       SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(actor,null,List.of(new SimpleGrantedAuthority("ROLE_ADMIN"))));
+       var self=service.currentIdentity(actor);
+       var authorities=self.roles().stream().map(role->new SimpleGrantedAuthority("ROLE_"+role)).toList();
+       SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(actor,null,authorities));
       } catch(IdentityService.Denied e) {r.sendError(401);return;}
      }
      chain.doFilter(q,r);

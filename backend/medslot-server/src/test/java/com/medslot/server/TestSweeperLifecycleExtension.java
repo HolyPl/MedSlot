@@ -1,0 +1,38 @@
+package com.medslot.server;
+
+import com.medslot.server.booking.BookingConfiguration.HoldExpiryMqWorker;
+import com.medslot.server.booking.BookingConfiguration.HoldExpirySweeper;
+import java.lang.reflect.Method;
+import org.junit.jupiter.api.extension.ExtensionContext;
+import org.junit.jupiter.api.extension.InvocationInterceptor;
+import org.junit.jupiter.api.extension.ReflectiveInvocationContext;
+import org.springframework.context.ApplicationContext;
+import org.springframework.test.context.junit.jupiter.SpringExtension;
+
+/**
+ * Ensures HoldExpirySweeper and HoldExpiryMqWorker stop and await any in-flight DB work BEFORE any server IT's
+ * @AfterAll drops its temporary PostgreSQL schema (D-M04-01B §1#3, D-M04-02 §2).
+ */
+public final class TestSweeperLifecycleExtension implements InvocationInterceptor {
+    @Override
+    public void interceptAfterAllMethod(
+        Invocation<Void> invocation,
+        ReflectiveInvocationContext<Method> invocationContext,
+        ExtensionContext extensionContext
+    ) throws Throwable {
+        try {
+            ApplicationContext ctx = SpringExtension.getApplicationContext(extensionContext);
+            if (ctx != null) {
+                if (ctx.containsBean("holdExpirySweeper")) {
+                    ctx.getBean(HoldExpirySweeper.class).stopAndAwait();
+                }
+                if (ctx.containsBean("holdExpiryMqWorker")) {
+                    ctx.getBean(HoldExpiryMqWorker.class).stopAndAwait();
+                }
+            }
+        } catch (Throwable ignored) {
+            // Non-Spring tests or failed context startups simply proceed to @AfterAll.
+        }
+        invocation.proceed();
+    }
+}

@@ -73,71 +73,76 @@ public final class FinitePlanEnumerator {
         var input = List.copyOf(tasks);
         var edges = List.copyOf(dependencies);
         FiniteCandidateScheduler.validate(required, input, edges);
-        var order = FiniteBaselineScheduler.topologicalOrder(input, edges);
-        var options = new ArrayList<List<Choice>>(order.size());
-        for (var task : order) {
-            var sorted = new ArrayList<>(task.choices());
-            sorted.sort(FiniteBaselineScheduler.CHOICE_ORDER);
-            options.add(sorted);
-        }
-
-        long began = clock.getAsLong(), attempts = 0;
-        int count = order.size(), depth = 0;
-        int[] next = new int[count];
-        Choice[] chosen = new Choice[count];
+        var guard = new SearchControl(clock, budget);
         var plans = new ArrayList<Map<String, Choice>>();
-        var verifier = new FinitePlanTimeVerifier();
-        while (depth >= 0) {
-            if (plans.size() >= maxPlans) {
-                return new Result(Status.CANDIDATE_LIMITED, domainId, maxPlans, plans, attempts, "LIMIT_REACHED");
+        try {
+            var order = FiniteBaselineScheduler.topologicalOrder(input, edges);
+            var options = new ArrayList<List<Choice>>(order.size());
+            for (var task : order) {
+                var sorted = new ArrayList<>(task.choices());
+                sorted.sort(FiniteBaselineScheduler.CHOICE_ORDER);
+                options.add(sorted);
             }
-            if (Thread.currentThread().isInterrupted()) {
-                return new Result(Status.UNKNOWN, domainId, maxPlans, plans, attempts, "INTERRUPTED");
+
+            long attempts = 0;
+            int count = order.size(), depth = 0;
+            int[] next = new int[count];
+            Choice[] chosen = new Choice[count];
+            var verifier = new FinitePlanTimeVerifier();
+            while (depth >= 0) {
+                guard.checkpoint();
+                if (plans.size() >= maxPlans) {
+                    return new Result(Status.CANDIDATE_LIMITED, domainId, maxPlans, plans, attempts, "LIMIT_REACHED");
+                }
+                if (depth == count) {
+                    var selected = new LinkedHashMap<String, Choice>();
+                    for (int i = 0; i < count; i++) selected.put(order.get(i).id(), chosen[i]);
+                    var violations = guard.checked(() -> verifier.verify(order, edges, selected));
+                    if (!violations.isEmpty()) throw new IllegalStateException("enumerator/verifier mismatch: " + violations);
+                    plans.add(selected);
+                    depth--;
+                    continue;
+                }
+                var candidates = options.get(depth);
+                if (next[depth] >= candidates.size()) {
+                    next[depth] = 0;
+                    chosen[depth] = null;
+                    depth--;
+                    continue;
+                }
+                if (attempts >= budget.maxAttempts()) {
+                    return new Result(Status.UNKNOWN, domainId, maxPlans, plans, attempts, "ATTEMPT_BUDGET");
+                }
+                var candidate = candidates.get(next[depth]++);
+                attempts++; guard.attempted();
+                if (compatible(candidate, order.get(depth).id(), chosen, depth, order, edges, guard)) {
+                    guard.checkpoint();
+                    chosen[depth] = candidate;
+                    depth++;
+                }
             }
-            if (clock.getAsLong() - began >= budget.maxSearchTime().toNanos()) {
-                return new Result(Status.UNKNOWN, domainId, maxPlans, plans, attempts, "TIME_BUDGET");
-            }
-            if (depth == count) {
-                var selected = new LinkedHashMap<String, Choice>();
-                for (int i = 0; i < count; i++) selected.put(order.get(i).id(), chosen[i]);
-                var violations = verifier.verify(order, edges, selected);
-                if (!violations.isEmpty()) throw new IllegalStateException("enumerator/verifier mismatch: " + violations);
-                plans.add(selected);
-                depth--;
-                continue;
-            }
-            var candidates = options.get(depth);
-            if (next[depth] >= candidates.size()) {
-                next[depth] = 0;
-                chosen[depth] = null;
-                depth--;
-                continue;
-            }
-            if (attempts >= budget.maxAttempts()) {
-                return new Result(Status.UNKNOWN, domainId, maxPlans, plans, attempts, "ATTEMPT_BUDGET");
-            }
-            var candidate = candidates.get(next[depth]++);
-            attempts++;
-            if (compatible(candidate, order.get(depth).id(), chosen, depth, order, edges)) {
-                chosen[depth] = candidate;
-                depth++;
-            }
+            guard.checkpoint();
+            return new Result(Status.COMPLETE, domainId, maxPlans, plans, attempts, "DOMAIN_EXHAUSTED");
+        } catch (SearchControl.Stopped stop) {
+            return new Result(Status.UNKNOWN, domainId, maxPlans, plans, guard.attempts(), stop.reason);
         }
-        return new Result(Status.COMPLETE, domainId, maxPlans, plans, attempts, "DOMAIN_EXHAUSTED");
     }
 
     /** Prefix check only: the deterministic order already placed every dependency predecessor. */
     private static boolean compatible(Choice candidate, String taskId, Choice[] chosen, int depth,
-                                      List<Task> order, List<Dependency> edges) {
+                                      List<Task> order, List<Dependency> edges, SearchControl guard) {
         for (int i = 0; i < depth; i++) {
+            guard.checkpoint();
             var other = chosen[i];
             var otherId = order.get(i).id();
             if (overlaps(candidate.service(), other.service())) return false;
             for (var entry : candidate.resources().entrySet()) {
+                guard.checkpoint();
                 var occupied = other.resources().get(entry.getKey());
                 if (occupied != null && overlaps(entry.getValue(), occupied)) return false;
             }
             for (var edge : edges) {
+                guard.checkpoint();
                 if (edge.before().equals(taskId) && edge.after().equals(otherId)
                         && Duration.between(candidate.service().end(), other.service().start()).compareTo(edge.minimumGap()) < 0) {
                     return false;

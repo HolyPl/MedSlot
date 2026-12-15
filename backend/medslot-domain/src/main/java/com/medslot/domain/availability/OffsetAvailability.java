@@ -43,16 +43,27 @@ public final class OffsetAvailability {
         }
         List<StartRange> common = List.of(startBounds);
         for (var ranges : all) {
-            var next = new ArrayList<StartRange>(); int i=0,j=0;
-            while (i<common.size() && j<ranges.size()) {
-                var a=common.get(i); var b=ranges.get(j);
-                Instant lo=a.earliest().isAfter(b.earliest())?a.earliest():b.earliest();
-                Instant hi=a.latest().isBefore(b.latest())?a.latest():b.latest();
-                if (!lo.isAfter(hi)) next.add(new StartRange(lo,hi));
-                int c=a.latest().compareTo(b.latest()); if(c<=0)i++; if(c>=0)j++;
-            }
-            common=next;
+            common = intersect(common, ranges);
         }
         return new Candidate(combinationId,inputs.stream().map(Requirement::resourceId).toList(),common);
+    }
+
+    /** Closed-range intersection used by all staged availability composition. Empty result stays explicit. */
+    public static List<StartRange> intersect(List<StartRange> left, List<StartRange> right) {
+        Objects.requireNonNull(left); Objects.requireNonNull(right);
+        var next = new ArrayList<StartRange>();
+        int i = 0, j = 0;
+        while (i < left.size() && j < right.size()) {
+            var a = Objects.requireNonNull(left.get(i));
+            var b = Objects.requireNonNull(right.get(j));
+            Instant lo = a.earliest().isAfter(b.earliest()) ? a.earliest() : b.earliest();
+            Instant hi = a.latest().isBefore(b.latest()) ? a.latest() : b.latest();
+            // Equal endpoints are a real single-instant start domain and must be preserved.
+            if (!lo.isAfter(hi)) next.add(new StartRange(lo, hi));
+            int c = a.latest().compareTo(b.latest());
+            if (c <= 0) i++;
+            if (c >= 0) j++;
+        }
+        return List.copyOf(next);
     }
 }

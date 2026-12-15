@@ -52,44 +52,53 @@ public final class FiniteCandidateScheduler {
         var required = Set.copyOf(requiredTaskIds); required.forEach(FiniteCandidateScheduler::requireId);
         var input = List.copyOf(tasks); var edges = List.copyOf(dependencies);
         validate(required, input, edges);
-        long began = clock.getAsLong(), attempts = 0;
-        int count = input.size(), depth = 0;
-        int[] next = new int[count];
-        Choice[] chosen = new Choice[count];
-        while (depth >= 0) {
-            if (Thread.currentThread().isInterrupted()) return result(Status.UNKNOWN, domainId, attempts, "INTERRUPTED");
-            if (clock.getAsLong() - began >= budget.maxSearchTime().toNanos()) return result(Status.UNKNOWN, domainId, attempts, "TIME_BUDGET");
-            if (depth == count) {
-                var selected = new LinkedHashMap<String, Choice>();
-                for (int i = 0; i < count; i++) selected.put(input.get(i).id(), chosen[i]);
-                var violations = new FinitePlanTimeVerifier().verify(input, edges, selected);
-                if (!violations.isEmpty()) throw new IllegalStateException("search/verifier mismatch: " + violations);
-                return new Result(Status.FEASIBLE, domainId, selected, attempts, "WITNESS_FOUND");
-            }
-            var task = input.get(depth);
-            if (next[depth] >= task.choices().size()) {
-                next[depth] = 0; chosen[depth] = null; depth--; continue;
-            }
-            if (attempts >= budget.maxAttempts()) return result(Status.UNKNOWN, domainId, attempts, "ATTEMPT_BUDGET");
-            var candidate = task.choices().get(next[depth]++); attempts++;
-            boolean compatible = true;
-            for (int i = 0; i < depth && compatible; i++) {
-                var previous = chosen[i];
-                if (overlaps(candidate.service(), previous.service())) { compatible = false; break; }
-                for (var entry : candidate.resources().entrySet()) {
-                    var occupied = previous.resources().get(entry.getKey());
-                    if (occupied != null && overlaps(entry.getValue(), occupied)) { compatible = false; break; }
+        var guard = new SearchControl(clock, budget);
+        long attempts = 0;
+        try {
+            int count = input.size(), depth = 0;
+            int[] next = new int[count];
+            Choice[] chosen = new Choice[count];
+            while (depth >= 0) {
+                guard.checkpoint();
+                if (depth == count) {
+                    var selected = new LinkedHashMap<String, Choice>();
+                    for (int i = 0; i < count; i++) selected.put(input.get(i).id(), chosen[i]);
+                    var violations = guard.checked(() -> new FinitePlanTimeVerifier().verify(input, edges, selected));
+                    if (!violations.isEmpty()) throw new IllegalStateException("search/verifier mismatch: " + violations);
+                    return new Result(Status.FEASIBLE, domainId, selected, attempts, "WITNESS_FOUND");
                 }
-                for (var edge : edges) {
-                    if (edge.before().equals(input.get(i).id()) && edge.after().equals(task.id())
-                            && Duration.between(previous.service().end(), candidate.service().start()).compareTo(edge.minimumGap()) < 0) compatible = false;
-                    if (edge.before().equals(task.id()) && edge.after().equals(input.get(i).id())
-                            && Duration.between(candidate.service().end(), previous.service().start()).compareTo(edge.minimumGap()) < 0) compatible = false;
+                var task = input.get(depth);
+                if (next[depth] >= task.choices().size()) {
+                    next[depth] = 0; chosen[depth] = null; depth--; continue;
                 }
+                if (attempts >= budget.maxAttempts()) return result(Status.UNKNOWN, domainId, attempts, "ATTEMPT_BUDGET");
+                var candidate = task.choices().get(next[depth]++); attempts++; guard.attempted();
+                boolean compatible = true;
+                for (int i = 0; i < depth && compatible; i++) {
+                    guard.checkpoint();
+                    var previous = chosen[i];
+                    if (overlaps(candidate.service(), previous.service())) { compatible = false; break; }
+                    for (var entry : candidate.resources().entrySet()) {
+                        guard.checkpoint();
+                        var occupied = previous.resources().get(entry.getKey());
+                        if (occupied != null && overlaps(entry.getValue(), occupied)) { compatible = false; break; }
+                    }
+                    for (var edge : edges) {
+                        guard.checkpoint();
+                        if (edge.before().equals(input.get(i).id()) && edge.after().equals(task.id())
+                                && Duration.between(previous.service().end(), candidate.service().start()).compareTo(edge.minimumGap()) < 0) compatible = false;
+                        if (edge.before().equals(task.id()) && edge.after().equals(input.get(i).id())
+                                && Duration.between(candidate.service().end(), previous.service().start()).compareTo(edge.minimumGap()) < 0) compatible = false;
+                    }
+                }
+                guard.checkpoint();
+                if (compatible) { chosen[depth] = candidate; depth++; }
             }
-            if (compatible) { chosen[depth] = candidate; depth++; }
+            guard.checkpoint();
+            return result(Status.INFEASIBLE_IN_CANDIDATE_DOMAIN, domainId, attempts, "DOMAIN_EXHAUSTED");
+        } catch (SearchControl.Stopped stop) {
+            return result(Status.UNKNOWN, domainId, guard.attempts(), stop.reason);
         }
-        return result(Status.INFEASIBLE_IN_CANDIDATE_DOMAIN, domainId, attempts, "DOMAIN_EXHAUSTED");
     }
     private static Result result(Status status, String domain, long attempts, String reason) {
         return new Result(status, domain, Map.of(), attempts, reason);

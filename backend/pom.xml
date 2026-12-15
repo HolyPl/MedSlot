@@ -23,6 +23,7 @@
         <module>medslot-domain</module>
         <module>medslot-infrastructure</module>
         <module>medslot-server</module>
+        <module>medslot-solver</module>
     </modules>
     <build>
         <plugins>
