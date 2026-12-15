@@ -8,3 +8,44 @@
 *.log
 **/__pycache__/
 /deploy/.secrets/
+
+# IDE / editor machine-local files.
+.idea/
+*.iml
+*.iws
+*.ipr
+*.code-workspace
+.history/
+.vscode/*.local.json
+
+# Java / Maven generated files (keep Maven Wrapper and its configuration).
+*.class
+hs_err_pid*
+replay_pid*
+
+# Frontend dependencies and generated output (keep package manifests / lockfiles).
+node_modules/
+dist/
+.vite/
+coverage/
+*.tsbuildinfo
+
+# Python virtual environments, caches and coverage output.
+.venv/
+venv/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+*.egg-info/
+
+# Operating-system and temporary editor files.
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*.swo
+*~
