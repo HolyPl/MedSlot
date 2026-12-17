@@ -1,5 +1,7 @@
 # MedSlot
 
+学习资料（2026-12-17）：从[十一模块教学导航](docs/项目学习/文档导航.md)进入，模块1～4教材已齐；篇数不代表业务全验收。下文较早批次的能力限制按当时记录理解，当前事实以任务/证据与正式教材注明日期为准。
+
 医疗检查多资源协同预约与动态履约平台，以 Java 权威业务服务为主，单领域 Agent 为辅。围绕多资源原子预约、时间索引、组合调度与最小扰动恢复、可靠工作流、求解器增强型 Agent 五个核心主题，交付同一个完整产品。
 
 ## 当前状态
@@ -30,7 +32,7 @@ A0-S04：官方Wrapper3.3.4固定Maven3.9.9；父pom的validate要求JDK21及Mav
 
 2026-12-09：现有B domain与C独立校验已汇总接入，PG Compose/迁移基础已验证；此前尚无数据库描述以此为准。启动/凭据/真实集成命令见[deploy说明](deploy/README.md)，设计见[数据库基础](docs/项目设计/数据库与迁移基础.md)。本轮公共14项单测+2项PG集成测试、C18项结构校验通过，无业务预约接口。
 
-A1-S01已实现受控机构开通及可信身份访问，操作见backend/README.md，业务教程见docs/项目学习/机构管理/机构开通与访问.md。identity profile显式启用业务；默认仍为健康骨架。未实现完整机构管理/预约。
+A1-S01已实现受控机构开通及可信身份访问，操作见backend/README.md，业务教程见docs/项目学习/机构与用户管理/结合篇-身份管理完整业务流程.md。identity profile显式启用业务；默认仍为健康骨架。未实现完整机构管理/预约。
 
 机构名称编辑已提供：PATCH自己的/api/tenants/{id}，请求name/expectedVersion，陈旧版本409；详情见backend/README.md及现有机构管理教程。科室名称编辑：PATCH /api/tenants/{tenantId}/departments/{id}，请求name/expectedVersion，旧版本409，code/归属不变，证据见docs/验证记录/科室名称编辑验证.md。检查室基础：POST/GET /api/tenants/{tenantId}/departments/{departmentId}/rooms，房间归属本租户科室，证据见docs/验证记录/检查室基础验证.md；不含设备兼容/排班/可用性。
 

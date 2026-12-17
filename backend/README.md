@@ -1,5 +1,7 @@
 # 后端公共构建与接入约定
 
+学习资料（2026-12-17）：从[十一模块教学导航](../docs/项目学习/文档导航.md)进入，模块1～4教材已齐；篇数不代表业务全验收。下文较早批次的能力限制按当时记录理解，当前事实以任务/证据与正式教材注明日期为准。
+
 当前：A0-S03 Server与A0-S04公共构建入口；Java21、Wrapper固定Maven3.9.9、Spring Boot3.5.16。所有命令从仓库根执行，先确保Wrapper --version中的Java为21。本机JDK21路径为C:/Program Files/Java/jdk-21，构建进程显式核对JAVA_HOME/Java版本。根构建由A维护，不新增第二套聚合工程。
 
 ```powershell
@@ -45,7 +47,7 @@ java -jar backend/medslot-server/target/medslot-server-0.0.1-SNAPSHOT.jar --spri
 
 本轮已开通合成demo-center/admin，密码保存在忽略的deploy/.secrets/bootstrap_password，只在本机使用；不要再次随机生成并替换该文件来“重置”已初始化机构。测试使用独立identity_UUID schema并清理，不删除demo机构或其他窗口数据。
 
-V3已执行，不得改写。默认迁移入口现在包含db/migration和C的db/outbox，按版本顺序执行；C仍维护Outbox自身实现。详细[机构教程](../docs/项目学习/机构管理/机构开通与访问.md)、[设计](../docs/项目设计/机构身份与会话.md)、[证据](../docs/验证记录/机构身份与租户边界.md)。完整RBAC/账户管理/机构启停尚未实现；机构名称编辑见下。
+V3已执行，不得改写。默认迁移入口现在包含db/migration和C的db/outbox，按版本顺序执行；C仍维护Outbox自身实现。详细[机构教程](../docs/项目学习/机构与用户管理/结合篇-身份管理完整业务流程.md)、[设计](../docs/项目设计/机构身份与会话.md)、[证据](../docs/验证记录/机构身份与租户边界.md)。完整RBAC/账户管理/机构启停尚未实现；机构名称编辑见下。
 
 名称编辑：identity profile启用时，GET /api/tenants/me返回version。PATCH /api/tenants/{自己的UUID}，JSON {"name":"新的合成机构名","expectedVersion":1}，带Bearer令牌；成功200并递增版本，旧版本409。缺版本/非正版本/空名称/超过120字符400，跨租户403，无认证401。不要在409后自动换成最新版本重试。V4是新增迁移，既有V3不变，启动identity或运行迁移命令即可应用；数据库与HTTP测试仍用-Ppostgres-it verify。
 
