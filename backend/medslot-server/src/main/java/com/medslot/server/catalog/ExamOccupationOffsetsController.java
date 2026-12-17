@@ -17,7 +17,8 @@ public class ExamOccupationOffsetsController {
     public ExamOccupationOffsetsController(IdentityService service){this.service=service;}
     public record OffsetInput(@Schema(requiredMode=Schema.RequiredMode.REQUIRED) OccupationResourceKind resourceKind,
         @Schema(requiredMode=Schema.RequiredMode.REQUIRED,minimum="0",maximum="2147483647") int beforeSeconds,
-        @Schema(requiredMode=Schema.RequiredMode.REQUIRED,minimum="0",maximum="2147483647") int afterSeconds){}
+        @Schema(requiredMode=Schema.RequiredMode.REQUIRED,minimum="0",maximum="2147483647",description="不可压缩的必要清理/保护尾段，不能被挪作缓冲") int afterSeconds,
+        @Schema(requiredMode=Schema.RequiredMode.NOT_REQUIRED,minimum="0",maximum="2147483647",description="可选独立固定缓冲（默认0），仅计入计划占用[s-p,s+d+c+b)，不影响实际清理尾段c") Integer bufferSeconds){}
     public record Replace(@Schema(requiredMode=Schema.RequiredMode.REQUIRED,minimum="1") long expectedVersion,
         @Schema(requiredMode=Schema.RequiredMode.REQUIRED,description="四类各一条；0为显式不延长服务区间")
         @ArraySchema(minItems=4,maxItems=4,schema=@Schema(implementation=OffsetInput.class)) List<OffsetInput> offsets){}
@@ -33,9 +34,12 @@ public class ExamOccupationOffsetsController {
             throw new IllegalArgumentException();
         var offsets=new ArrayList<OccupationOffset>();
         for(var value:values){
-            if(value.size()!=3 || !value.path("resourceKind").isTextual()) throw new IllegalArgumentException();
+            boolean hasBuf = value.has("bufferSeconds");
+            int expectedFields = hasBuf ? 4 : 3;
+            if(value.size()!=expectedFields || !value.path("resourceKind").isTextual()) throw new IllegalArgumentException();
+            int buf = hasBuf ? seconds(value.path("bufferSeconds")) : 0;
             offsets.add(new OccupationOffset(OccupationResourceKind.valueOf(value.get("resourceKind").textValue()),
-                seconds(value.path("beforeSeconds")),seconds(value.path("afterSeconds"))));
+                seconds(value.path("beforeSeconds")),seconds(value.path("afterSeconds")),buf));
         }
         return service.replaceExamOccupationOffsets(actor,tenantId,id,version.longValue(),offsets);
     }

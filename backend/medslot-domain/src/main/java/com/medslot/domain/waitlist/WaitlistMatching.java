@@ -318,4 +318,128 @@ public final class WaitlistMatching {
         }
         return out;
     }
+
+    /**
+     * Exact microsecond start window for a unit occupation [t + alphaUs, t + betaUs) to positively intersect
+     * a half-open released interval [l, r) (§8.2):
+     * Requires t + betaUs > l AND t + alphaUs < r  <==>  l - betaUs < t < r - alphaUs.
+     * In microsecond integer coordinates, the exact half-open start interval is [l - betaUs + 1us, r - alphaUs).
+     */
+    public static Optional<TimeInterval> witnessStartWindow(TimeInterval releasedMinusOld, long alphaUs, long betaUs) {
+        Objects.requireNonNull(releasedMinusOld);
+        if (betaUs <= alphaUs) return Optional.empty();
+        Instant lo = releasedMinusOld.start().minusNanos(Math.multiplyExact(betaUs, 1000L)).plusNanos(1000L);
+        Instant hi = releasedMinusOld.end().minusNanos(Math.multiplyExact(alphaUs, 1000L));
+        return lo.isBefore(hi) ? Optional.of(new TimeInterval(lo, hi)) : Optional.empty();
+    }
+
+    /**
+     * Computes exact offer expiration E for CHANGE mode (§5.1 #2 + §8.4), adding the old-appointment
+     * reschedule cutoff bound (min_i (oldServiceStart_i - rescheduleMinLeadSeconds_i)).
+     */
+    public static Optional<Instant> computeChangeOfferExpiry(
+        Instant now,
+        Instant planExpiresAt,
+        int userNoticeSeconds,
+        List<ItemExpiryBound> newItemBounds,
+        List<Instant> oldRescheduleCutoffs
+    ) {
+        var base = computeOfferExpiry(now, planExpiresAt, userNoticeSeconds, newItemBounds);
+        if (base.isEmpty()) return Optional.empty();
+        Instant e = base.get();
+        if (oldRescheduleCutoffs != null) {
+            for (Instant cutoff : oldRescheduleCutoffs) {
+                if (cutoff != null && cutoff.isBefore(e)) e = cutoff;
+            }
+        }
+        return now.isBefore(e) ? Optional.of(e) : Optional.empty();
+    }
+
+    /**
+     * Watermarked release batch for chained continuation (§8.5):
+     * Each batch retains its own registration watermark so a late registrant can see newly freed
+     * capacity from a later reschedule step without being retroactively inserted into an earlier opportunity.
+     */
+    public record WatermarkedBatch(long watermark, ReleaseOpportunity opportunity) {
+        public WatermarkedBatch {
+            if (watermark < 0L) throw new IllegalArgumentException("watermark must be >= 0");
+            Objects.requireNonNull(opportunity);
+        }
+    }
+
+    /** Filters and merges all release batches visible to an entry with queueSeq (entry.queueSeq <= batch.watermark). */
+    public static ReleaseOpportunity visibleOpportunityForSeq(List<WatermarkedBatch> batches, long entryQueueSeq) {
+        if (batches == null || batches.isEmpty() || entryQueueSeq <= 0L) return ReleaseOpportunity.empty();
+        var mergedUnits = new TreeMap<UUID, List<TimeInterval>>(Comparator.comparing(UUID::toString));
+        var mergedQtys = new TreeMap<BucketKey, Long>();
+        for (WatermarkedBatch b : batches) {
+            if (entryQueueSeq <= b.watermark()) {
+                for (var ue : b.opportunity().unitSpans().entrySet()) {
+                    mergedUnits.computeIfAbsent(ue.getKey(), k -> new ArrayList<>()).addAll(ue.getValue());
+                }
+                for (var qe : b.opportunity().quantities().entrySet()) {
+                    mergedQtys.merge(qe.getKey(), qe.getValue(), Math::addExact);
+                }
+            }
+        }
+        return new ReleaseOpportunity(mergedUnits, mergedQtys);
+    }
+
+    /**
+     * Updates watermarked batches after an entry with acceptedSeq accepts an offer (§8.5):
+     * - Unit intervals subtract A from every visible batch (deduped across overlaps).
+     * - Bucket quantities consume earliest visible batches first (FIFO by batch order) up to a_b.
+     * - Newly released L / l from a CHANGE accept is appended as a fresh batch with newReleaseWatermark.
+     */
+    public static List<WatermarkedBatch> remainderBatchesAfterAccept(
+        List<WatermarkedBatch> prevBatches,
+        long acceptedQueueSeq,
+        Map<UUID, List<TimeInterval>> addedA,
+        Map<UUID, List<TimeInterval>> releasedL,
+        Map<BucketKey, Long> addedQtyA,
+        Map<BucketKey, Long> releasedQtyL,
+        long newReleaseWatermark
+    ) {
+        var remainingQtyToConsume = new TreeMap<BucketKey, Long>();
+        if (addedQtyA != null) {
+            for (var e : addedQtyA.entrySet()) {
+                if (e.getValue() != null && e.getValue() > 0L) {
+                    remainingQtyToConsume.put(e.getKey(), e.getValue());
+                }
+            }
+        }
+        var out = new ArrayList<WatermarkedBatch>();
+        if (prevBatches != null) {
+            for (WatermarkedBatch batch : prevBatches) {
+                if (acceptedQueueSeq > batch.watermark()) {
+                    if (!batch.opportunity().isEmpty()) out.add(batch);
+                    continue;
+                }
+                var nextUnits = new TreeMap<UUID, List<TimeInterval>>(Comparator.comparing(UUID::toString));
+                for (var ue : batch.opportunity().unitSpans().entrySet()) {
+                    List<TimeInterval> a = addedA == null ? List.of()
+                        : AppointmentChangeDiff.sortAndMerge(addedA.getOrDefault(ue.getKey(), List.of()));
+                    List<TimeInterval> rem = AppointmentChangeDiff.subtract(ue.getValue(), a);
+                    if (!rem.isEmpty()) nextUnits.put(ue.getKey(), rem);
+                }
+                var nextQty = new TreeMap<BucketKey, Long>();
+                for (var qe : batch.opportunity().quantities().entrySet()) {
+                    long avail = qe.getValue();
+                    long need = remainingQtyToConsume.getOrDefault(qe.getKey(), 0L);
+                    long take = Math.min(avail, need);
+                    if (take > 0L) remainingQtyToConsume.put(qe.getKey(), need - take);
+                    if (avail - take > 0L) nextQty.put(qe.getKey(), avail - take);
+                }
+                ReleaseOpportunity nextOpp = new ReleaseOpportunity(nextUnits, nextQty);
+                if (!nextOpp.isEmpty()) out.add(new WatermarkedBatch(batch.watermark(), nextOpp));
+            }
+        }
+        ReleaseOpportunity newlyReleased = new ReleaseOpportunity(
+            releasedL == null ? Map.of() : releasedL,
+            releasedQtyL == null ? Map.of() : releasedQtyL);
+        if (!newlyReleased.isEmpty()) {
+            out.add(new WatermarkedBatch(newReleaseWatermark, newlyReleased));
+        }
+        return List.copyOf(out);
+    }
 }

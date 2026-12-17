@@ -55,7 +55,25 @@ public final class AuthorityFactsReader {
         Set<UUID> excludeItemIds
     ) {
         return readInSameSnapshot(ctx, configSnapshot, windowStart, windowEnd, false, excludeHoldId,
-            excludeItemIds == null ? Set.of() : excludeItemIds);
+            excludeItemIds == null ? Set.of() : excludeItemIds, null);
+    }
+
+    /**
+     * Exact reschedule / CHANGE-waitlist snapshot reader (D-M05-02 §6.3):
+     * Excludes ONLY target ordinary plan rows AND optionally the caller's own revocable CHANGE delta offer
+     * (never excludes other offers, fixed tasks, or actual_usage).
+     */
+    public static AuthorityFacts readInSameSnapshotExcludingTargetTasksAndDelta(
+        IdentityService.ReadOnlySnapshotContext ctx,
+        Snapshot configSnapshot,
+        Instant windowStart,
+        Instant windowEnd,
+        UUID excludeHoldId,
+        Set<UUID> excludeItemIds,
+        UUID excludeDeltaOfferId
+    ) {
+        return readInSameSnapshot(ctx, configSnapshot, windowStart, windowEnd, false, excludeHoldId,
+            excludeItemIds == null ? Set.of() : excludeItemIds, excludeDeltaOfferId);
     }
 
     private static AuthorityFacts readInSameSnapshot(IdentityService.ReadOnlySnapshotContext ctx,
@@ -65,6 +83,18 @@ public final class AuthorityFactsReader {
                                                      boolean skipUnitAllocationsQuery,
                                                      UUID excludeHoldId,
                                                      Set<UUID> excludeItemIds) {
+        return readInSameSnapshot(ctx, configSnapshot, windowStart, windowEnd, skipUnitAllocationsQuery,
+            excludeHoldId, excludeItemIds, null);
+    }
+
+    private static AuthorityFacts readInSameSnapshot(IdentityService.ReadOnlySnapshotContext ctx,
+                                                     Snapshot configSnapshot,
+                                                     Instant windowStart,
+                                                     Instant windowEnd,
+                                                     boolean skipUnitAllocationsQuery,
+                                                     UUID excludeHoldId,
+                                                     Set<UUID> excludeItemIds,
+                                                     UUID excludeDeltaOfferId) {
         Objects.requireNonNull(ctx);
         Objects.requireNonNull(configSnapshot);
         var jdbc = ctx.jdbc();
@@ -82,29 +112,53 @@ public final class AuthorityFactsReader {
         var bucketIds = new LinkedHashSet<UUID>();
         for (var qb : configSnapshot.quotaBuckets().values()) bucketIds.add(qb.id());
 
-        // 1. Active unit plan allocations (exact pre-aggregation exclusion of target items only).
-        List<UnitBusy> unitBusy = (skipUnitAllocationsQuery || unitIds.isEmpty()) ? List.of() : query(jdbc, """
-            SELECT tenant_id, unit_id, hold_id, item_id, lower(span), upper(span), active
-            FROM resource_allocation
-            WHERE tenant_id = ? AND unit_id = ANY(?) AND active
-              AND lower(span) < ? AND upper(span) > ?
-            ORDER BY unit_id, lower(span), upper(span)
-            """, (rs, n) -> {
-                UUID hId = rs.getObject(3, UUID.class);
-                UUID iId = rs.getObject(4, UUID.class);
-                if (hasExcl && excludeHoldId.equals(hId) && excludeItemIds.contains(iId)) return null;
-                return new UnitBusy(
-                    rs.getObject(1, UUID.class),
-                    rs.getObject(2, UUID.class),
-                    hId,
-                    rs.getObject(5, OffsetDateTime.class).toInstant(),
-                    rs.getObject(6, OffsetDateTime.class).toInstant(),
-                    rs.getBoolean(7));
-            },
-            tenantId, unitIds, readEnd, readStart).stream().filter(Objects::nonNull).toList();
+        // 1. Active unit plan allocations + active waitlist CHANGE delta guards (never double-counting ordinary rows!).
+        List<UnitBusy> unitBusy;
+        if (skipUnitAllocationsQuery || unitIds.isEmpty()) {
+            unitBusy = List.of();
+        } else {
+            var ub = new ArrayList<UnitBusy>(query(jdbc, """
+                SELECT tenant_id, unit_id, hold_id, item_id, lower(span), upper(span), active
+                FROM resource_allocation
+                WHERE tenant_id = ? AND unit_id = ANY(?) AND active
+                  AND lower(span) < ? AND upper(span) > ?
+                ORDER BY unit_id, lower(span), upper(span)
+                """, (rs, n) -> {
+                    UUID hId = rs.getObject(3, UUID.class);
+                    UUID iId = rs.getObject(4, UUID.class);
+                    if (hasExcl && excludeHoldId.equals(hId) && excludeItemIds.contains(iId)) return null;
+                    return new UnitBusy(
+                        rs.getObject(1, UUID.class),
+                        rs.getObject(2, UUID.class),
+                        hId,
+                        rs.getObject(5, OffsetDateTime.class).toInstant(),
+                        rs.getObject(6, OffsetDateTime.class).toInstant(),
+                        rs.getBoolean(7));
+                },
+                tenantId, unitIds, readEnd, readStart).stream().filter(Objects::nonNull).toList());
+            ub.addAll(query(jdbc, """
+                SELECT tenant_id, subject_id, offer_id, lower(span), upper(span)
+                FROM booking_span_guard
+                WHERE tenant_id = ? AND source_kind = 'WAITLIST_DELTA' AND subject_kind = 'UNIT'
+                  AND subject_id = ANY(?) AND lower(span) < ? AND upper(span) > ?
+                ORDER BY subject_id, lower(span), upper(span)
+                """, (rs, n) -> {
+                    UUID oid = rs.getObject(3, UUID.class);
+                    if (excludeDeltaOfferId != null && excludeDeltaOfferId.equals(oid)) return null;
+                    return new UnitBusy(
+                        rs.getObject(1, UUID.class),
+                        rs.getObject(2, UUID.class),
+                        oid,
+                        rs.getObject(4, OffsetDateTime.class).toInstant(),
+                        rs.getObject(5, OffsetDateTime.class).toInstant(),
+                        true);
+                },
+                tenantId, unitIds, readEnd, readStart).stream().filter(Objects::nonNull).toList());
+            unitBusy = List.copyOf(ub);
+        }
 
-        // 2. Active patient plan blocks (hold_item, excluding target items only) + ALL patient actual usage blocks (never excluded!).
-        List<PatientBusy> planPatientBusy = query(jdbc, """
+        // 2. Active patient plan blocks (hold_item + waitlist CHANGE delta guards) + ALL patient actual usage blocks.
+        List<PatientBusy> planPatientBusy = new ArrayList<>(query(jdbc, """
             SELECT tenant_id, patient_id, hold_id, item_id, lower(patient_span), upper(patient_span), active
             FROM hold_item
             WHERE tenant_id = ? AND patient_id = ? AND active
@@ -122,7 +176,25 @@ public final class AuthorityFactsReader {
                     rs.getObject(6, OffsetDateTime.class).toInstant(),
                     rs.getBoolean(7));
             },
-            tenantId, patientId, windowEnd, windowStart).stream().filter(Objects::nonNull).toList();
+            tenantId, patientId, windowEnd, windowStart).stream().filter(Objects::nonNull).toList());
+        planPatientBusy.addAll(query(jdbc, """
+            SELECT tenant_id, subject_id, offer_id, lower(span), upper(span)
+            FROM booking_span_guard
+            WHERE tenant_id = ? AND source_kind = 'WAITLIST_DELTA' AND subject_kind = 'PATIENT'
+              AND subject_id = ? AND lower(span) < ? AND upper(span) > ?
+            ORDER BY lower(span), upper(span)
+            """, (rs, n) -> {
+                UUID oid = rs.getObject(3, UUID.class);
+                if (excludeDeltaOfferId != null && excludeDeltaOfferId.equals(oid)) return null;
+                return new PatientBusy(
+                    rs.getObject(1, UUID.class),
+                    rs.getObject(2, UUID.class),
+                    oid,
+                    rs.getObject(4, OffsetDateTime.class).toInstant(),
+                    rs.getObject(5, OffsetDateTime.class).toInstant(),
+                    true);
+            },
+            tenantId, patientId, windowEnd, windowStart).stream().filter(Objects::nonNull).toList());
 
         List<PatientBusy> actualPatientBusy = query(jdbc, """
             SELECT tenant_id, patient_id, item_id, started_at, COALESCE(patient_protected_until, ?::timestamptz)
@@ -180,6 +252,22 @@ public final class AuthorityFactsReader {
                     }
                     return null;
                 }, tenantId, excludeHoldId);
+        }
+        if (excludeDeltaOfferId != null) {
+            jdbc.query("""
+                SELECT consumable_id, quantity FROM waitlist_delta_stock_reservation
+                WHERE tenant_id = ? AND offer_id = ? AND released_at IS NULL AND converted_at IS NULL
+                """, (rs, n) -> {
+                    ownTargetStock.merge(rs.getObject(1, UUID.class), rs.getLong(2), Math::addExact);
+                    return null;
+                }, tenantId, excludeDeltaOfferId);
+            jdbc.query("""
+                SELECT bucket_id, quantity FROM waitlist_delta_quota_reservation
+                WHERE tenant_id = ? AND offer_id = ? AND released_at IS NULL AND converted_at IS NULL
+                """, (rs, n) -> {
+                    ownTargetQuota.merge(rs.getObject(1, UUID.class), rs.getLong(2), Math::addExact);
+                    return null;
+                }, tenantId, excludeDeltaOfferId);
         }
 
         // 4. Stock balances joined with V39 consumable_resource; verify complete coverage against consumableIds.

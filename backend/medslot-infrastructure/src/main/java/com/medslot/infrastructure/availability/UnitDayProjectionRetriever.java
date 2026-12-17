@@ -209,25 +209,29 @@ public final class UnitDayProjectionRetriever {
                         return null;
                     }, tid, unitArr, dayArr);
 
-                // 2. Batch read active resource_allocation across min..max UTC day
+                // 2. Batch read active resource_allocation + waitlist CHANGE delta guards across min..max UTC day
                 LocalDate minDay = list.stream().map(SliceVersionKey::utcDay).min(Comparator.naturalOrder()).orElseThrow();
                 LocalDate maxDay = list.stream().map(SliceVersionKey::utcDay).max(Comparator.naturalOrder()).orElseThrow();
                 Instant spanStart = minDay.atStartOfDay(ZoneOffset.UTC).toInstant();
                 Instant spanEnd = maxDay.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant();
                 var busyByUnit = new HashMap<UUID, List<TimeInterval>>();
+                var startOdt = OffsetDateTime.ofInstant(spanStart, ZoneOffset.UTC);
+                var endOdt = OffsetDateTime.ofInstant(spanEnd, ZoneOffset.UTC);
                 jdbc.query("""
                     SELECT unit_id, lower(span), upper(span) FROM resource_allocation
                     WHERE tenant_id = ? AND unit_id = ANY(?::uuid[]) AND active
                       AND span && tstzrange(?, ?, '[)')
+                    UNION ALL
+                    SELECT subject_id AS unit_id, lower(span), upper(span) FROM booking_span_guard
+                    WHERE tenant_id = ? AND source_kind = 'WAITLIST_DELTA' AND subject_kind = 'UNIT'
+                      AND subject_id = ANY(?::uuid[]) AND span && tstzrange(?, ?, '[)')
                     """, (rs, n) -> {
                         busyByUnit.computeIfAbsent(rs.getObject(1, UUID.class), k -> new ArrayList<>())
                             .add(new TimeInterval(
                                 rs.getObject(2, OffsetDateTime.class).toInstant(),
                                 rs.getObject(3, OffsetDateTime.class).toInstant()));
                         return null;
-                    }, tid, unitArr,
-                    OffsetDateTime.ofInstant(spanStart, ZoneOffset.UTC),
-                    OffsetDateTime.ofInstant(spanEnd, ZoneOffset.UTC));
+                    }, tid, unitArr, startOdt, endOdt, tid, unitArr, startOdt, endOdt);
 
                 for (var svk : list) {
                     long pgVer = verByUnitDay.getOrDefault(svk.unitId() + "|" + svk.utcDay(), 0L);

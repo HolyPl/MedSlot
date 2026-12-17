@@ -104,6 +104,67 @@ public final class IndependentScheduleVerifier {
             }
         }
 
+        // 5b. Waitlist release-touch witness and strict improvement constraints (§8.2, §8.4)
+        WaitlistSolveSpec ws = problem.waitlistSpec();
+        if (ws != null) {
+            // Release touch: at least one chosen option in witnessChoiceIds OR at least one bucket meets threshold
+            boolean touched = false;
+            if (!ws.hasTouchConstraint()) {
+                violations.add("waitlist release touch impossible: empty witness set and empty bucket thresholds");
+            } else {
+                for (CandidateOption opt : verifiedChoices) {
+                    if (ws.witnessChoiceIds().contains(opt.choiceId())) {
+                        touched = true;
+                        break;
+                    }
+                }
+                if (!touched) {
+                    for (var be : ws.releaseBucketThresholds().entrySet()) {
+                        long used = usedByBucket.getOrDefault(be.getKey(), 0L);
+                        if (used >= be.getValue()) {
+                            touched = true;
+                            break;
+                        }
+                    }
+                }
+                if (!touched) {
+                    violations.add("waitlist release touch witness violated");
+                }
+            }
+
+            // Strict improvement (EARLIER / BETTER)
+            ImprovementSpec imp = ws.improvement();
+            if (imp != null && imp.mode() == ImprovementMode.EARLIER) {
+                boolean anyStrictlyEarlier = false;
+                for (var te : imp.oldStartUsByTask().entrySet()) {
+                    CandidateOption opt = chosen.get(te.getKey());
+                    if (opt == null) {
+                        violations.add("EARLIER missing target task: " + te.getKey());
+                    } else if (opt.startUs() > te.getValue()) {
+                        violations.add("EARLIER violated (later start) for " + te.getKey()
+                            + ": " + opt.startUs() + " > " + te.getValue());
+                    } else if (opt.startUs() < te.getValue()) {
+                        anyStrictlyEarlier = true;
+                    }
+                }
+                if (!anyStrictlyEarlier) {
+                    violations.add("EARLIER violated: no target task strictly earlier");
+                }
+            } else if (imp != null && imp.mode() == ImprovementMode.BETTER) {
+                BetterMetrics bm = computeBetterMetrics(verifiedChoices, imp.fixedMaxServiceEndUs(), imp.fixedPatientSpans());
+                boolean improved = bm.softPenaltyP() < imp.oldSoftPenaltyP0()
+                    || (bm.softPenaltyP() == imp.oldSoftPenaltyP0() && bm.maxServiceEndUsH() < imp.oldMaxServiceEndUsH0())
+                    || (bm.softPenaltyP() == imp.oldSoftPenaltyP0()
+                        && bm.maxServiceEndUsH() == imp.oldMaxServiceEndUsH0()
+                        && bm.patientGapUsW() < imp.oldPatientGapUsW0());
+                if (!improved) {
+                    violations.add("BETTER violated: (" + bm.softPenaltyP() + "," + bm.maxServiceEndUsH() + ","
+                        + bm.patientGapUsW() + ") not strictly better than (" + imp.oldSoftPenaltyP0() + ","
+                        + imp.oldMaxServiceEndUsH0() + "," + imp.oldPatientGapUsW0() + ")");
+                }
+            }
+        }
+
         if (!violations.isEmpty()) {
             return new VerificationResult(false, List.copyOf(violations), null);
         }
@@ -111,6 +172,38 @@ public final class IndependentScheduleVerifier {
         // 6. Independently recompute lexicographic objective (D, P, W, H)
         LexObjective obj = computeObjective(verifiedChoices);
         return new VerificationResult(true, List.of(), obj);
+    }
+
+    public record BetterMetrics(int softPenaltyP, long maxServiceEndUsH, long patientGapUsW) {}
+
+    /**
+     * Computes exact §8.4 BETTER comparison tuple (P, H, W) over the complete comparable set (movable + fixed):
+     * - P: sum of non-negative softPenalty of movable targets
+     * - H: latest service end (max of fixedMaxServiceEndUs and movable endUs)
+     * - W: sum of positive gaps between consecutive patient spans sorted by patientSpan.startUs
+     */
+    public static BetterMetrics computeBetterMetrics(
+        Collection<CandidateOption> movableChoices,
+        long fixedMaxServiceEndUs,
+        List<IntervalMicros> fixedPatientSpans
+    ) {
+        int p = 0;
+        long maxEnd = fixedMaxServiceEndUs;
+        var allPatientSpans = new ArrayList<IntervalMicros>(
+            movableChoices.size() + (fixedPatientSpans == null ? 0 : fixedPatientSpans.size()));
+        if (fixedPatientSpans != null) allPatientSpans.addAll(fixedPatientSpans);
+        for (CandidateOption c : movableChoices) {
+            p = Math.addExact(p, c.softPenalty());
+            if (c.endUs() > maxEnd) maxEnd = c.endUs();
+            allPatientSpans.add(c.patientSpan());
+        }
+        allPatientSpans.sort(Comparator.comparingLong(IntervalMicros::startUs).thenComparingLong(IntervalMicros::endUs));
+        long totalGap = 0L;
+        for (int i = 0; i + 1 < allPatientSpans.size(); i++) {
+            long gap = Math.subtractExact(allPatientSpans.get(i + 1).startUs(), allPatientSpans.get(i).endUs());
+            if (gap > 0L) totalGap = Math.addExact(totalGap, gap);
+        }
+        return new BetterMetrics(p, maxEnd, totalGap);
     }
 
     public static LexObjective computeObjective(Collection<CandidateOption> choices) {

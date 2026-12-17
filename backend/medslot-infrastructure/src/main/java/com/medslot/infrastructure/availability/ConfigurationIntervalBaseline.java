@@ -15,10 +15,10 @@ import org.springframework.jdbc.core.RowMapper;
  * Exact SQL baseline: OPEN minus (BREAK union maintenance) per parent resource using tstzmultirange.
  * Interval rows are bounded with limit+1 probes; truncation is never silent.
  */
-final class ConfigurationIntervalBaseline {
+public final class ConfigurationIntervalBaseline {
     private ConfigurationIntervalBaseline() {}
 
-    record Result(Map<ResourceKey, List<TimeInterval>> windows, boolean budgetExceeded, long observedRows) {}
+    public record Result(Map<ResourceKey, List<TimeInterval>> windows, boolean budgetExceeded, long observedRows) {}
 
     static final String CONFIGURATION_WINDOWS_SQL = """
         WITH opens AS (
@@ -73,7 +73,7 @@ final class ConfigurationIntervalBaseline {
         ) counted
         """;
 
-    static Result read(JdbcTemplate jdbc, UUID tenantId, Instant readStart, Instant readEnd,
+    public static Result read(JdbcTemplate jdbc, UUID tenantId, Instant readStart, Instant readEnd,
                        Collection<UUID> equipmentIds, Collection<UUID> staffIds, Collection<UUID> roomIds,
                        int maxIntervalRows) {
         int probeLimit = maxIntervalRows + 1;

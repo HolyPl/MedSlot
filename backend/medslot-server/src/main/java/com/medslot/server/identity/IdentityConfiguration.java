@@ -141,6 +141,19 @@ public class IdentityConfiguration {
     .requestMatchers(org.springframework.http.HttpMethod.DELETE,"/api/tenants/*/waitlist/entries/*").hasRole("PATIENT")
     .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/tenants/*/waitlist/offers/*/accept").hasRole("PATIENT")
     .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/tenants/*/waitlist/offers/*/decline").hasRole("PATIENT")
+    // D-M06-01: Onsite fulfillment check-in (PATIENT self) & staff task queue/start/complete (EXAM_STAFF assigned).
+    .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/tenants/*/exam-tasks/*/check-in").hasRole("PATIENT")
+    .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/tenants/*/exam-tasks").hasRole("EXAM_STAFF")
+    .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/tenants/*/exam-tasks/*/start").hasRole("EXAM_STAFF")
+    .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/tenants/*/exam-tasks/*/complete").hasRole("EXAM_STAFF")
+    // D-M07-01: Incident reporting (OPERATOR or scoped EXAM_STAFF) & operator list/detail/resource-recovery (OPERATOR only).
+    .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/tenants/*/incidents").hasAnyRole("OPERATOR","EXAM_STAFF")
+    .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/tenants/*/incidents").hasRole("OPERATOR")
+    .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/tenants/*/incidents/*").hasRole("OPERATOR")
+    .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/tenants/*/incidents/*/resource-recovery").hasRole("OPERATOR")
+    // D-M07-02: Recovery suggestion generation & comparison (OPERATOR only; zero booking mutation).
+    .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/tenants/*/incidents/*/recovery-plans").hasRole("OPERATOR")
+    .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/tenants/*/incidents/*/recovery-plans/*").hasRole("OPERATOR")
     .anyRequest().hasRole("ADMIN"))
    .exceptionHandling(e->e.authenticationEntryPoint((q,r,x)->r.sendError(401)).accessDeniedHandler((q,r,x)->r.sendError(403)))
    .addFilterBefore(new OncePerRequestFilter() {

@@ -97,6 +97,36 @@ public final class CpSatWireProtocol {
                 }
             }
         }
+        WaitlistSolveSpec ws = p.waitlistSpec();
+        out.writeBoolean(ws != null);
+        if (ws != null) {
+            out.writeInt(ws.witnessChoiceIds().size());
+            for (String cid : ws.witnessChoiceIds()) writeStr(out, cid);
+            out.writeInt(ws.releaseBucketThresholds().size());
+            for (var be : ws.releaseBucketThresholds().entrySet()) {
+                writeStr(out, be.getKey());
+                out.writeLong(be.getValue());
+            }
+            ImprovementSpec imp = ws.improvement();
+            out.writeBoolean(imp != null);
+            if (imp != null) {
+                writeStr(out, imp.mode().name());
+                out.writeInt(imp.oldStartUsByTask().size());
+                for (var oe : imp.oldStartUsByTask().entrySet()) {
+                    writeStr(out, oe.getKey());
+                    out.writeLong(oe.getValue());
+                }
+                out.writeInt(imp.oldSoftPenaltyP0());
+                out.writeLong(imp.oldMaxServiceEndUsH0());
+                out.writeLong(imp.oldPatientGapUsW0());
+                out.writeLong(imp.fixedMaxServiceEndUs());
+                out.writeInt(imp.fixedPatientSpans().size());
+                for (IntervalMicros iv : imp.fixedPatientSpans()) {
+                    out.writeLong(iv.startUs());
+                    out.writeLong(iv.endUs());
+                }
+            }
+        }
         out.flush();
         return baos.toByteArray();
     }
@@ -154,7 +184,34 @@ public final class CpSatWireProtocol {
             }
             tasks.add(new TaskSpec(tid, opts));
         }
-        return new WireRequest(reqId, new OrderProblem(domainId, tasks, edges, balances, strictSameDay, hwStart, hwEnd), topK, timeoutMs);
+        WaitlistSolveSpec ws = null;
+        if (in.available() > 0 && in.readBoolean()) {
+            int wCount = in.readInt();
+            var wIds = new LinkedHashSet<String>(wCount * 2);
+            for (int i = 0; i < wCount; i++) wIds.add(readStr(in));
+            int bCount = in.readInt();
+            var bThresh = new LinkedHashMap<String, Long>(bCount * 2);
+            for (int i = 0; i < bCount; i++) bThresh.put(readStr(in), in.readLong());
+            ImprovementSpec imp = null;
+            if (in.readBoolean()) {
+                ImprovementMode mode = ImprovementMode.valueOf(readStr(in));
+                int osCount = in.readInt();
+                var oldStarts = new LinkedHashMap<String, Long>(osCount * 2);
+                for (int i = 0; i < osCount; i++) oldStarts.put(readStr(in), in.readLong());
+                int p0 = in.readInt();
+                long h0 = in.readLong();
+                long w0 = in.readLong();
+                long fixedMaxEnd = in.readLong();
+                int fpCount = in.readInt();
+                var fixedSpans = new ArrayList<IntervalMicros>(fpCount);
+                for (int i = 0; i < fpCount; i++) {
+                    fixedSpans.add(new IntervalMicros(in.readLong(), in.readLong()));
+                }
+                imp = new ImprovementSpec(mode, oldStarts, p0, h0, w0, fixedMaxEnd, fixedSpans);
+            }
+            ws = new WaitlistSolveSpec(wIds, bThresh, imp);
+        }
+        return new WireRequest(reqId, new OrderProblem(domainId, tasks, edges, balances, strictSameDay, hwStart, hwEnd, ws), topK, timeoutMs);
     }
 
     public static byte[] encodeResponse(WireResponse resp) throws IOException {

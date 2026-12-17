@@ -63,6 +63,68 @@ public final class FiniteOrderModel {
         }
     }
 
+    public enum ImprovementMode {
+        NONE,
+        EARLIER,
+        BETTER
+    }
+
+    /**
+     * Strict improvement hard constraint for CHANGE waitlist solving (§8.4):
+     * - EARLIER: for every movable task i in oldStartUsByTask, start_i <= oldStart_i AND at least one start_i < oldStart_i.
+     * - BETTER: over the complete comparable set (movable + fixed), strict lexicographic decrease in
+     *   (totalSoftPenalty P, latestServiceEndUs H, totalAdjacentPatientGapUs W).
+     */
+    public record ImprovementSpec(
+        ImprovementMode mode,
+        Map<String, Long> oldStartUsByTask,
+        int oldSoftPenaltyP0,
+        long oldMaxServiceEndUsH0,
+        long oldPatientGapUsW0,
+        long fixedMaxServiceEndUs,
+        List<IntervalMicros> fixedPatientSpans
+    ) {
+        public ImprovementSpec {
+            Objects.requireNonNull(mode);
+            oldStartUsByTask = oldStartUsByTask == null ? Map.of() : Map.copyOf(oldStartUsByTask);
+            fixedPatientSpans = fixedPatientSpans == null ? List.of() : List.copyOf(fixedPatientSpans);
+        }
+
+        public static ImprovementSpec earlier(Map<String, Long> oldStartUsByTask) {
+            return new ImprovementSpec(ImprovementMode.EARLIER, oldStartUsByTask, 0, 0L, 0L, Long.MIN_VALUE, List.of());
+        }
+
+        public static ImprovementSpec better(
+            int oldP0, long oldH0, long oldW0,
+            long fixedMaxServiceEndUs, List<IntervalMicros> fixedPatientSpans
+        ) {
+            return new ImprovementSpec(ImprovementMode.BETTER, Map.of(), oldP0, oldH0, oldW0,
+                fixedMaxServiceEndUs, fixedPatientSpans);
+        }
+    }
+
+    /**
+     * Waitlist solver-native witness & improvement specification (§8.2, §8.4):
+     * - witnessChoiceIds: choices whose net-added unit spans (N_u \ O_u) positively intersect R_u.
+     * - releaseBucketThresholds: released quantity buckets b -> (o_b + 1), requiring sum(q_icb * x_ic) >= o_b + 1.
+     *   A solution satisfies release touch iff it picks >= 1 choice in witnessChoiceIds OR satisfies >= 1 bucket threshold.
+     * - improvement: optional EARLIER / BETTER strict improvement hard constraint.
+     */
+    public record WaitlistSolveSpec(
+        Set<String> witnessChoiceIds,
+        Map<String, Long> releaseBucketThresholds,
+        ImprovementSpec improvement
+    ) {
+        public WaitlistSolveSpec {
+            witnessChoiceIds = witnessChoiceIds == null ? Set.of() : Set.copyOf(witnessChoiceIds);
+            releaseBucketThresholds = releaseBucketThresholds == null ? Map.of() : Map.copyOf(releaseBucketThresholds);
+        }
+
+        public boolean hasTouchConstraint() {
+            return !witnessChoiceIds.isEmpty() || !releaseBucketThresholds.isEmpty();
+        }
+    }
+
     public record OrderProblem(
         String domainId,
         List<TaskSpec> tasks,
@@ -70,8 +132,21 @@ public final class FiniteOrderModel {
         Map<String, Long> quantityBalances,
         boolean strictSameDay,
         long hardWindowStartUs,
-        long hardWindowEndUs
+        long hardWindowEndUs,
+        WaitlistSolveSpec waitlistSpec
     ) {
+        public OrderProblem(
+            String domainId,
+            List<TaskSpec> tasks,
+            List<DagEdge> edges,
+            Map<String, Long> quantityBalances,
+            boolean strictSameDay,
+            long hardWindowStartUs,
+            long hardWindowEndUs
+        ) {
+            this(domainId, tasks, edges, quantityBalances, strictSameDay, hardWindowStartUs, hardWindowEndUs, null);
+        }
+
         public OrderProblem {
             Objects.requireNonNull(domainId);
             tasks = List.copyOf(tasks);

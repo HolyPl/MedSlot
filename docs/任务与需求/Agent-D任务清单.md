@@ -4,7 +4,69 @@
 
 ## 资源与规则、检索调度、可靠执行及产品 Agent
 
-**当前唯一开工入口 · 2026-12-15 · 执行D。** [模块5 r2 智能候补与链式补位](../项目设计/智能候补与链式补位.md) §1、§8。D-M05-02 r2 全批可执行，完成后停止。旧派发为历史记录。
+**当前唯一开工入口 · 2026-12-17 · 执行D。** [D-M07-02 r2 真实预约到可核验恢复建议](../项目设计/事故管理与动态恢复.md#r2)。§11～14（沿用 §6～10） 全批可执行，旧派发仅供追溯。
+
+### D-M07-02 局部最小扰动恢复与方案比较（M3-T02/T03，F09/F10，C3/C1/C4，IN_PROGRESS，r1 分项通过，r2 已派发）
+
+【方案区 · 方案D】
+
+- **2026-12-17 当前派发 [r2 §11～14](../项目设计/事故管理与动态恢复.md#r2)。** r1 有有限域模型和 API 实测，真实候选、联合数量、扩域、独立事实验证及 R3 尚未闭环。执行D 先红测，经原交易链路补全可信约束、批读、精确构域、冻结、版本与持久映射，补齐 MQ 唤醒及 Linux 真业务回归。复用 V50，必要增量先查两线预留再登记 V51 候选，不新增端点或权限。ADR004 限定决策有效，无额外审批。§14 全部验收后停止，禁止 D-M07-03。保留 r1 证据并追加勘误。
+- 以下为 r1 历史派发，未完成要求并入 r2。
+- [详细设计 §6～10](../项目设计/事故管理与动态恢复.md) r1。已核对 01 证据、V49、IncidentService、IncidentRecoveryAnalyzer。先做 §6.1 现有权限与回执复核、版本数值、分页回滚、归并和完整性整改，及 §7～8 参数化离线算法、独立 Oracle 和 Linux 隔离验证。仅复用原授权，旧回执无法证明本人时拒绝回放。
+- [ADR004 恢复建议](../架构决策/决策004-求解与恢复.md#recovery-solve) ACCEPTED。2026-12-17 负责人采纳 r1，按 §7～10 完成权威快照、冻结与联合求解、独立复核、必要迁移（候选 V50）、自动工作、两个 HTTP 操作、OpenAPI 和真实回归。执行D 统一接管必要原A侧，开工核对 Git/迁移预留。验收 §10，变代/失租零旧写、零硬违规、承诺无变化、真实中间件和 R3。禁止提前实施 D-M07-03。
+
+【执行区 · 执行D】
+
+- **2026-12-17 D-M07-02 r1 执行结果（§6.1 四项审查整改先红后绿 + Linux Docker OR-Tools 1,000 组独立 Oracle `seed=70702` 零分歧 + V50 迁移与旧回执拒绝 + 自动/按需恢复建议生成与 Top-3 比较 + 2 个 HTTP 接口与 OpenAPI 82/119 + R3 对比实验 + 9 类 26 项综合回归全通过，BUILD SUCCESS）**：
+  - **迁移编号登记**：已核对最大迁移号为 V49，前向新增 `V50__recovery_solve_job_and_plans.sql`（扩展 `incident_receipt` 新增可空 `actor_principal_id` 且不回填历史作者，新增 `recovery_solve_job` 与 `recovery_plan`）；`DatabaseMigrationIT` 13/13 PASS，V49→V50 升级与旧回执 `409 LEGACY_RECEIPT_ACTOR_UNVERIFIED` 实测 PASS。
+  - **§6.1 整改**：`d-m07-02-s61-red-baseline.log` 复现跨科室复用 `Idempotency-Key` 返回 `201` 泄露正文；修复后 `Incident02RemediationRedIT` 全通过（`crossDept403=PASS sameDeptOther409=PASS longVer128=PASS occDayDriftStale=true`）；`IncidentRecoveryAnalyzer` 整页回滚、根事务串行归并并同事务自动登记 `QUEUED` `recovery_solve_job`。
+  - **算法与 Linux CP-SAT Oracle**：新增 `RecoveryModel`（7 层字典序、独立 `RecoveryVerifier`、穷举 Oracle）、`RecoveryWireProtocol`（`MSR2`）、`CpSatRecoverySolver`/`CpSatRecoveryWorker`；首轮 1,000 组 Oracle 在 trial=95 捕获 `presolve=false` 下连续等待变量松弛并改用布尔 `isMin`/`isMax` 钉死后全通过：`d-m07-02-linux-cpsat-oracle.log`（`EXIT_CODE=0`，`seed=70702 trials=1000 feasible=244 infeasible=756 optimalMatches=244 topKChecked=686 mismatch=0`，含整单优先、净桶 `B=0,O=1` 及篡改拒收反例）。
+  - **HTTP/OpenAPI/R3 与联合回归**：新增 `POST /incidents/{id}/recovery-plans`（202）与 `GET /incidents/{id}/recovery-plans/{jobId}`（200，过期/漂移返 `STALE` 隐藏计划），刷新 `contracts/http/接口定义.json` 为 **82 paths / 119 ops**；`RecoveryPlans02IT` 4/4 PASS（零预约写动、已签到冻结 `PARTIAL`、故障注入 0 半成品计划、R3 30 对 `direct=0/30 vs localExpanded=30/30`, `perIncCollisions=30/30 vs merged=30/30`, `patientRejectionRate=NOT_RUN`）；单版本 9 类回归 `d-m07-02-regression.log`（Tests run: 26, Failures: 0, Errors: 0, Skipped: 1 [Windows 已知跳过 `Waitlist01IT` Linux OR-Tools]，`BUILD SUCCESS`）。
+  - **验证记录与交接**：新建 `docs/验证记录/D-M07-02-局部最小扰动恢复与方案比较.md`，追加 `docs/验证记录/D-M07-01-事故即时阻断与多源影响分析.md` §6 勘误；交 B 源码/迁移/算法/Oracle 与 R3 证据，交 C 最新 82/119 契约。停在只读恢复建议比较，未提前实施 D-M07-03，未执行 Git 提交/推送/重置。
+- **2026-12-17 D-M07-02 r2 执行结果（9 项真实业务接线缺口先红后绿 + 复用 V50 零新表/零新端点 + `PatientConstraintCodec` v2 + `RecoveryDomainBuilder` 权威连续域与 L0/L1/L2 真扩域 + `RawFactRecoveryVerifier` + `RecoverySolveQueued` 真实 MQ 唤醒 + Linux Docker 2,000 组独立原始事实 Oracle & R3 3×3×30 & 6 项真实 HTTP/CP-SAT 闭环 + 11 类最终单一源码回归 0 失败 0 跳过，BUILD SUCCESS）**：
+  - **红测基线与整改**：先通过 `RecoveryPlans02R2RedIT` 留存红测 `d-m07-02-r2-red-baseline.log`（复现空 `stockBalanceVersions`/`quotaBalanceVersions` 及 `schedule_plan.constraints` 丢必选设备 UUID），整改后 `d-m07-02-r2-red-to-green.log` **3/3 PASS**。新增 `PatientConstraintCodec`（`formatVersion: 2`）接入 `SchedulePlanService`/`AppointmentChangeService`/`WaitlistService`（历史仅计数/`{}` 冻结不伪造）；修复 `IncidentService.isRecoveryJobSnapshotStaleInTx`（`proofFormat=2` 门禁、`quota_balance(tenant_id, bucket_id)`、`UNIT`+`PATIENT` 日版本、定义版本与 `guardProjection`）；修复 `IncidentRecoveryAnalyzer` `64+1` 截断探测与锁内同 `unit` 硬交叠合并。
+  - **真实权威构域、独立验真与 MQ**：新增 `RecoveryDomainBuilder`（单连接 RR 批读复用 `AvailabilitySnapshotReader.parseRule` 与 `ConfigurationIntervalBaseline.read`，事务外精确连续区间建模，覆盖多设备/多人员/多 `unit`/准备清理缓冲/未确认 Hold/V47 差量/`actual_usage`/净桶 $B_q + O_q$/机构时区/L0→L1→L2 真实阻塞者发现与扩域）、`RawFactRecoveryVerifier`（直接从 `RawFacts` 独立验真全部硬约束与 7 层目标，拒收任何篡改）、升级 `RecoveryPlanService`（`DOMAIN_V2`/`BIZ_SIG_V2`/`RECOVERY_PLAN_V2` 与完整资源映射）及 `IncidentMqPipeline`（`RecoverySolveQueued` Outbox→RabbitMQ→Inbox 去重→精确推进 `jobId`）。
+  - **Linux Docker 真实 OR-Tools 9.15 实测**：
+    - `d-m07-02-r2-linux-raw-oracle-and-r3.log`（4/4 PASS，`EXIT_CODE=0`）：纯测试侧原始事实穷举 `seed=70703` 1,000 组（`feasible=876 optimalMatches=876 topKChecked=2091 mismatch=0`）+ `seed=70702` 1,000 组（`mismatch=0`）+ R3 3×3×30（270 对，`direct=300/600 [P50=2.58ms]` vs `localExpanded=525/600 [P50=6.90ms]` vs `global=525/600 [P50=14.02ms]`，`perIncJointCollisions=180` vs `mergedConflictFree=135`，`timeouts=0`，`patientRejectionRate=NOT_RUN(D-M07-03)`）。
+    - `d-m07-02-r2-linux-http-e2e.log`（`RecoveryPlans02R2E2EIT` **6/6 PASS，0 跳过，`EXIT_CODE=0`**）：实证真实子进程 `LINUX_CPSAT_SUBPROCESS`（`pid=1581`/`pid=309` != 父 PID）、`+17m1us` 非网格单点 + `unit1` 多容量单元 + 零预约写动、L1 真扩域（`scopeLayers=1, recovered=1, changedPatients=2`）、紧配额 `PARTIAL`（`1/2`）与旧 V50 缺 `proofFormat=2` 拒收为 `STALE`、同槽未确认 Hold 避让/篡改拒收/畸形规则拒收、真实 RabbitMQ `RecoverySolveQueued` 唤醒与丢 ACK 去重（`mqPublished=6 mqSolveProcessed=1 lostAckDedup=1`）。
+  - **回归与交接**：15 类宽回归（`d-m07-02-r2-regression.log`）验证 booking/waitlist/fulfillment/DB/Redis/MQ 兼容；修复 2 处旧测试口径后最终 11 类单一源码回归（`d-m07-02-r2-final-regression.log`，`-Dmedslot.mq.it=true -Dmedslot.redis.it=true`）**`domain` + `infra`（6+16）+ `server`（23/23）全通过、0 失败、0 跳过，`EXIT_CODE=0`**；刷新 `contracts/http/接口定义.json`（维持 **82 paths / 119 ops**，新增 `originalUnits`/`proposedUnits`/`quantityDemands` 字段）。已追加 `docs/验证记录/D-M07-02-局部最小扰动恢复与方案比较.md` §6～§7；未触碰方案区/ADR，未提前实施 D-M07-03，未执行 Git 提交/推送/重置。
+
+### D-M07-01 事故即时阻断、多源影响图与恢复输入（M3-T02，F09、F10 前置，C3/C1/C4，IN_PROGRESS，专项已测，输入整改转 02）
+
+【方案区 · 方案D】
+
+- r1 全批可执行。先按 §1 完成 D06 扫描栅栏、多源幂等、异常规则及仿真口径整改，执行 §4 纯图算法、独立对照与只读计划。D06 专项证据保留，未关闭上述风险及教材门禁。
+- [ADR004 事故限定决策](../架构决策/决策004-求解与恢复.md#incident)已于 2026-12-16 采纳。执行 §2～5 角色与事故接口、即时阻断、授权恢复、持久工作、影响图和多事故协调。接管必要原 A 侧能力，核对 V48 后空号及两线预留再登记。无需等其他会话。
+- 停在恢复输入可复核，D-M07-02 局部求解与验证、D-M07-03 审批同意与原子发布均未派发。
+
+【执行区 · 执行D】
+
+- **2026-12-16 D-M07-01 r1 执行结果（M6 四项审查整改先红后绿 + 纯图域 1,200 组 Oracle `seed=70701` + V49 迁移与 V36 兼容 + `OPERATOR` 权限与即时阻断 + 4 个正式接口与 OpenAPI 80/117 + 多事故合并/过期代次拒绝 + 真实 RabbitMQ 丢 ACK 去重与应用自动后台驱动 + R3 基准/EXPLAIN + 7 类 21 项联合回归全部 PASS，BUILD SUCCESS）**：
+  - **迁移编号登记**：已核对最大迁移号为 V48，前向新增 `V49__incident_management_and_recovery_input.sql`（扩展 `principal_role` 加入 `OPERATOR`，新增 `incident_group` / `incident` / `incident_event_log` / `incident_impact` / `recovery_work` / `incident_receipt`，保留 V36 既有维护窗口不变）；`DatabaseMigrationIT` 13/13 PASS。
+  - **M6 审查整改**：`d-m07-01-m6-red-baseline.log` 复现 `A/B/A/B` 交替扫描版本漂移（3→7）；修复 `DelayImpactDetector` 单事务每页栅栏+有界发现+确定性多源摘要+严格快照校验、`FulfillmentReadSupport` 复用严格解析、`Fulfillment01IT` 区分负载率/班内利用率/加班/同子集对比；`Module6AuditRemediationIT` 与 `Fulfillment01IT` 全部 PASS。
+  - **算法与验证**：`IncidentImpactGraph` + `IncidentImpactGraphTest` 1,200 组独立暴力 Oracle（`directMatches=2407, depMatches=2407, coordMatches=1200`, `EXIT_CODE=0`）；`Incident01IT` 5/5 PASS、`AppDrivenIncidentWorkerIT` 1/1 PASS（`mqPub=1, mqCon=1, status=INPUT_READY`）；真实 PG GiST `EXPLAIN` 确认走 `resource_allocation_tenant_id_unit_id_span_excl` 索引扫描；OpenAPI 实测 **80 paths / 117 ops**（刷新 `contracts/http/接口定义.json`）。
+  - **联合回归**：`d-m07-01-regression.log`（7 类 21 项运行、0 失败、0 错误、1 Windows 已知跳过 OR-Tools，`BUILD SUCCESS`）。
+  - **验证记录与交接**：新建 `docs/验证记录/D-M07-01-事故即时阻断与多源影响分析.md`，追加 `docs/验证记录/D-M06-01-现场检查履约与延误识别.md` §6 勘误；交 B 源码/迁移/算法/实验材料，交 C 最新 80/117 OpenAPI 契约。停在 `INPUT_READY`，未提前开发 D-M07-02/03，未执行 Git 提交/推送/重置。
+
+### D-M06-01 现场检查履约与延误识别（M3-T01，F08、F03-05、F15/F18/F21/F22 子集，C1/C3/C4，IN_PROGRESS）
+
+【方案区 · 方案D】
+
+- r1 全批可执行。先实施 §1 重启后回归、前缀竞态、异常勘误和 §3 既有内部开始闸门对 V47 的补验整改，按 §1.1 在基线及最终回归同步采样 PG。先查 Git、A/D 预留和实际迁移号。无需等 A/B/C。
+- [ADR005 现场限定决策](../架构决策/决策005-缓冲与候补.md#onsite)已于 2026-12-16 采纳。实施 §2～6 正式接口、缓冲配置、迟到/未到场与自动检测，按 §6 联合验收。禁止提前做模块7恢复提交。
+- D-M05-02 专项通过，原宽回归失败及前缀与现场交叉占用待补，证据详见方案 §1。未关闭模块5整体门禁。
+
+【执行区 · 执行D】
+
+- **2026-12-16 D-M06-01 r1 执行结果（重启后原 17 类基线 PASS + M5 四项整改闭环 + V48 迁移 + 独立固定缓冲全链路 + 4 个现场履约正式接口与 OpenAPI 77/113 + 1,000 组独立 Oracle + 260 项重启续扫 + 无缓冲对照仿真 + 最终 18 类联合回归全部 PASS，EXIT_CODE=0）**：
+  - **§1.1 并行 PG 时钟采样**：修改前原 17 类基线（`d-m06-01-baseline-regression.log`，`EXIT_CODE=0`，10m59s；`d-m06-01-baseline-clock.log`：`validSamples=21,620`、`connGaps=0`、`backwardSteps=11`、`maxBackwardMicros=50,030`）与批末 18 类联合回归（`d-m06-01-final-regression.log`，`EXIT_CODE=0`，13m04s；`d-m06-01-final-clock.log`：`validSamples=25,872`、`connGaps=0`、`backwardSteps=17`、`maxBackwardMicros=61,064`）均 **0 业务失败、0 时钟异常**，生产时钟守卫保持严格不变。
+  - **M5 审查整改**：新增 `ServerExceptionAdvice` 统一将 `ClockUncertain`/`DbPoolOverloadedException` 脱敏映射为 `503`（不改合法 `409`）；`WaitlistService.verifyQueuePrefixInTx` 补齐 `EliminationBasis`（库存/配额/占用/使用/规则版本锁内重验 + 旧检查点队首重扫 + 修复 `backoffOrIncomplete` PG 无类型 `NULL`）；`InternalFulfillmentService.start` 先撤销自身待定 `CHANGE` 邀请再查 `booking_span_guard` 实测 409 拦截真实 V47 第三方 `WAITLIST_DELTA`；已向 [D-M05-02 验证记录](../验证记录/D-M05-02-保留原约的差量邀请与有界链式补位.md) §6 追加勘误。
+  - **迁移与核心实现**：登记前向迁移 **`V48__fulfillment_buffer_and_delay_detection.sql`**（`exam_occupation_offset.buffer_seconds`、`exam_task.original_planned_start/end` 回填、`tenant_fulfillment_policy`、`exam_task_delay_scan`/`exam_task_delay_impact`；`DatabaseMigrationIT` 13/13 PASS，`V47 -> V48` 升级实测 PASS）。新增 `FulfillmentTimeModel`、`FulfillmentReadSupport`、`FulfillmentController`（`POST /exam-tasks/{id}/{check-in,start,complete}`、`GET /exam-tasks`）、`FulfillmentConfiguration`（`DelayImpactBackgroundScanner`）；全链路计划区间统一 `[s-p, s+d+c+b)` 而实际清理仅 `c`；`GET /appointments/{id}` 增强 `fulfillment` 视图；OpenAPI 精确增至 **77 paths / 113 operations**。
+  - **实测证据**：
+    - `FulfillmentTimeModelTest`（`medslot-domain` **96/96 PASS**）：`D06_01_FULFILLMENT_ORACLE_1000: seed=60601 checked=1000 absorbed=119 spilled=881 crossDay=250 zeroBuffer=200 multiSubjectSameTarget=738 mismatch=0`。
+    - `Fulfillment01IT` + `OpenApiIT` + `ProductionDocsIT`（`d-m06-01-server-verify.log`，**8/8 PASS，`EXIT_CODE=0`**）：M5 三项整改、全链路 HTTP/鉴权/改约首次时间不可变/部分取消/已审核 5m 迟到与 15m 未到场待核实、固定缓冲吸收 vs 溢出、260 项分页与重启续扫（`round1=256/4pg, round2=4/1pg`）、并发屏障与 6 点故障回滚、停机后完成、V47→V48 升级与 OpenAPI 77/113、无缓冲 vs 固定缓冲受控仿真（`0s -> 18 冲突 / 10.35m 等待` vs `180s -> 4 / 0.56m` vs `300s -> 2 / 0.23m`，标明自动恢复未实现）。
+    - 最终 18 类联合回归（`d-m06-01-final-regression.log`，**`EXIT_CODE=0`**）：`domain` 96/96、`infra` 32/32（0 跳过）、`server` 7+50/53（仅 3 项 Linux CP-SAT 专属在 Windows 跳过）。
+  - **交接与停止**：详证见 [D-M06-01 验证记录](../验证记录/D-M06-01-现场检查履约与延误识别.md)。交 B 同步追踪/进度/设计与模块 6 教材，交 C 按 77/113 实际契约（`contracts/http/接口定义.json`）联调。未提交或推送 Git，未开发模块 7 自动恢复或 AI，停止等待方案 D 核对。
 
 ### D-M05-01 新单候补与限时邀请递补（M4-T02，F07-01/02/04～12/14/15 新单、F15/F18/F21-10/F22-06，C1～C4，IN_PROGRESS）
 
@@ -26,7 +88,7 @@
     - 全量 3 模块联合回归（`d-m05-01-regression.log`，**`EXIT_CODE=0`，`SWEEPER_WARNINGS=0`**）：`medslot-domain` 92/92、`medslot-infrastructure` 32/32（0 跳过，含 Redis 3/3 与迁移 13/13）、`medslot-server` 46/48（仅 2 项 Linux CP-SAT 专属跳过，均已在 Linux Docker 通过）；保留首轮 WSL2 时钟回跳原日志 `d-m05-01-regression-r1-wsl-clock.log`，生产时钟守卫未放宽。
   - **交接与停止**：详证见 [D-M05-01 验证记录](../验证记录/D-M05-01-新单候补与限时邀请递补.md)。交 B 同步需求追踪/设计/进度与模块 5 教材，交 C 按 73/109 实际契约联调。未提交或推送 Git，未提前实施 D-M05-02（已有预约 `CHANGE` 候补与共享排斥表），停止等待方案 D 核对。
 
-### D-M05-02 保留原约的差量邀请与有界链式补位（M4-T02，F07-03/13 及已有预约分支、F22-06，C1～C4，NOT_STARTED）
+### D-M05-02 保留原约的差量邀请与有界链式补位（M4-T02，F07-03/13 及已有预约分支、F22-06，C1～C4，IN_PROGRESS）
 
 【方案区 · 方案D】
 
@@ -34,6 +96,17 @@
 - 接管必需的普通预约、履约失效、投影、求解协议、MQ、HTTP 与 OpenAPI。先核对 V46 以后实际空号及 A/D 预留并在执行区登记。无需等待 A/B/C。记录 01 勘误，保留历史，原约失败不丢失、实际使用不受损、链有界且无重复成交。完成即停。
 
 【执行区 · 执行D】
+
+- **2026-12-15 D-M05-02 r2 执行结果（§8.1 11 项整改、V47 共享排斥表与差量结构、Java + Linux CP-SAT 1,000 组独立 Oracle、5 项复杂 CHANGE CP-SAT、应用自动驱动 A→B→C 链式补位、F22-06 10/100/1000 端到端评测及 OpenAPI 73/109 全部 PASS；宽回归受 WSL2 时钟回跳影响未获单次退出码 0，已如实留存原日志）**：
+  - **迁移编号登记**：复核最大迁移为 `V46`（无 Agent-A 冲突），前向新增 **`V47__waitlist_change_and_span_guard.sql`**（`booking_span_guard` 共享 GiST 排斥表、防直接写触发器 `23514`、`hold_item`/`resource_allocation` 镜像触发器、持锁回填与双向 `EXCEPT`、`appointment_change.purpose`/`REVOKED`、`waitlist_entry`/`waitlist_offer` CHANGE 扩展、`waitlist_chain_appointment` 防环表、`waitlist_delta_{stock,quota}_reservation` 与 `waitlist_work.prefix_checkpoint`；不改历史迁移；`DatabaseMigrationIT` 13/13 PASS，带活跃数据 `V46 -> V47` 升级及跨源 `23P01` 实测 PASS）。
+  - **§8.1 整改与红基线**：先建红测复现 `watermark=0` 回退缺陷（`d-m05-02-red-baseline.log`），随后全部闭环：保留水位 `0` 与缺失拒收、`32+1` 键集分页 + 持久化游标 + `prefix_checkpoint`（64/65/256/257 边界）、64/256 预算衔接、`UNKNOWN`/截断退避不误跳过、锁内前缀重验、Worker 全写入实时 DB `lease_until > clock_timestamp()` + `fence`、Redis ZSet 真预取缩域、`allowSubstitution` 授权替代及原生净释放触达见证；已在 [D-M05-01 验证记录](../验证记录/D-M05-01-新单候补与限时邀请递补.md) §6 追加勘误。
+  - **核心算法、交易与投影**：`FiniteOrderModel`/`JointQuantityScheduler`/`CpSatWireProtocol`/`CpSatOrderSolver`/`IndependentScheduleVerifier` 原生支持释放触达见证与 `EARLIER`/`BETTER` 严格改善（`seed=50502` 1,000 组独立 Oracle：Java 与 Linux CP-SAT 均 `feasible=448 infeasible=552 mismatch=0`）；新增 `WaitlistDeltaSupport`（修复释放事件 `aggregateVersion=2L` 防 `outbox_event_pkey` 碰撞）与 `WaitlistChangeSupport`，完成 `CHANGE` 差量预留、数量守恒 `B = ordinary + delta`、显式接受原子改约、独立到期回收、原约取消/改约/履约同事务自动撤销及有界 A→B→C→D 链式补位；`AuthorityFactsReader`/`UnitDayProjectionRetriever` 并入 `WAITLIST_DELTA`，`UnitDayRedisProjectionStore` 升级命名空间 `:ms:c2:v2:`；复用既有 6 个 HTTP 端点扩展 `CHANGE` 分支，OpenAPI 保持 **73 paths / 109 operations**。
+  - **验证日志**：
+    - Linux Docker OR-Tools 9.15.6755 1,000 组独立 Oracle（`d-m05-02-linux-cpsat-oracle.log`，**`EXIT_CODE=0`**）：`checked=1000 feasible=448 infeasible=552 mismatch=0` + 第 9 名触达与仅数量释放反例。
+    - Linux Docker 5 项复杂 `CHANGE` CP-SAT + OpenAPI + ProductionDocsIT（`d-m05-02-linux-cpsat.log`，**3/3 PASS，0 跳过，`EXIT_CODE=0`**）：`D05_02_LINUX_CPSAT_CHANGE_5ITEM_PASS: solverEngine=CPSAT apptVer=2`。
+    - 模块 5 专项集成 + 应用自动驱动 MQ 链式补位 + F22-06 端到端评测（`d-m05-02-server-verify.log`）：`D05_02_APP_CHAIN_ABC_EVIDENCE: published=2 consumed=1 works=2 offers=2 brokerErrors=0 terminated=true`、`D05_02_CHAIN_ABCD_VERIFIED`、F22-06 1,000 规模纯 PG `5,176ms` vs Redis 预取+PG `364ms`（**14.2×** 端到端提速）。
+    - 三模块宽回归：零业务缺陷且 `SWEEPER_WARNINGS=0`（`medslot-domain` 94/94、`medslot-infrastructure` 32/32），但 4 轮长跑均在随机用例触发宿主机 WSL2 `clock_timestamp()` 86ms～1,208ms 回跳（`ClockUncertain`），已完整保留原日志 `d-m05-02-regression-r{1,2,3,4}-wsl-clock.log`，不放宽生产时钟守卫，不跨轮拼接。
+  - **交接与停止**：详证见 [D-M05-02 验证记录](../验证记录/D-M05-02-保留原约的差量邀请与有界链式补位.md)。交 B 同步需求追踪/设计/进度与模块 5 完整教材，交 C 按 73/109 实际契约（`contracts/http/接口定义.json`）联调。未提交或推送 Git，未扩展至模块 6 或 AI，停止等待方案 D 核对。
 
 ### D-M04-02 组合预约取消与原子改约（M1-T03/T04、F06-07～14、F15/F18/F22，C1，VERIFIED 仅后端切片）
 

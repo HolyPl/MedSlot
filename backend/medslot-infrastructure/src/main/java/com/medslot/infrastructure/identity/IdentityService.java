@@ -292,7 +292,7 @@ public final class IdentityService {
             return new StaffAccount(principalId,tenantId,(UUID)row.get("staff_id"),(String)row.get("username"),roles(tenantId,principalId),(Boolean)row.get("active"),((Number)row.get("version")).longValue());
         });
     }
-    private static final Set<String> ASSIGNABLE_ROLES = Set.of("ADMIN", "EXAM_STAFF");
+    private static final Set<String> ASSIGNABLE_ROLES = Set.of("ADMIN", "EXAM_STAFF", "OPERATOR");
     public record LoginPolicy(int maxFailures, int windowSeconds, int blockSeconds) {
         public LoginPolicy {
             if (maxFailures < 1 || maxFailures > 100 || windowSeconds < 1 || windowSeconds > 86400
@@ -324,7 +324,7 @@ public final class IdentityService {
             var target = targets.getFirst();
             UUID staffId = (UUID) target.get("staff_id");
             if (target.get("patient_id") != null) throw new IllegalArgumentException();
-            if (proposed.contains("EXAM_STAFF") && staffId == null) throw new IllegalArgumentException();
+            if ((proposed.contains("EXAM_STAFF") || proposed.contains("OPERATOR")) && staffId == null) throw new IllegalArgumentException();
 
             boolean targetActive = Boolean.TRUE.equals(target.get("active"));
             boolean staffActive = staffId == null || Boolean.TRUE.equals(jdbc.queryForObject(
@@ -1249,13 +1249,18 @@ public final class IdentityService {
     }
 
     public enum OccupationResourceKind { EQUIPMENT, STAFF, ROOM, PATIENT }
-    public record OccupationOffset(OccupationResourceKind resourceKind,int beforeSeconds,int afterSeconds) {}
+    public record OccupationOffset(OccupationResourceKind resourceKind,int beforeSeconds,int afterSeconds,int bufferSeconds) {
+        public OccupationOffset(OccupationResourceKind resourceKind,int beforeSeconds,int afterSeconds){
+            this(resourceKind,beforeSeconds,afterSeconds,0);
+        }
+        public int plannedAfterSeconds(){ return Math.addExact(afterSeconds, bufferSeconds); }
+    }
     public record ExamOccupationOffsets(UUID examItemId,long version,boolean configured,List<OccupationOffset> offsets) {}
     public ExamOccupationOffsets examOccupationOffsets(Actor actor,UUID tenantId,UUID id){
         if(!actor.tenantId().equals(tenantId)) throw new Denied();
         requireAdmin(actor);
         return jdbc.query("""
-            SELECT e.version,o.resource_kind,o.before_seconds,o.after_seconds
+            SELECT e.version,o.resource_kind,o.before_seconds,o.after_seconds,o.buffer_seconds
             FROM exam_item e LEFT JOIN exam_occupation_offset o ON (o.tenant_id,o.exam_item_id)=(e.tenant_id,e.id)
             WHERE e.tenant_id=? AND e.id=? ORDER BY o.resource_kind
             """,rs->{
@@ -1264,7 +1269,7 @@ public final class IdentityService {
                 do{
                     var kind=rs.getString("resource_kind");
                     if(kind!=null) values.add(new OccupationOffset(OccupationResourceKind.valueOf(kind),
-                        rs.getInt("before_seconds"),rs.getInt("after_seconds")));
+                        rs.getInt("before_seconds"),rs.getInt("after_seconds"),rs.getInt("buffer_seconds")));
                 }while(rs.next());
                 if(!values.isEmpty() && values.size()!=4) throw new IllegalStateException("Incomplete occupation configuration");
                 return new ExamOccupationOffsets(id,version,values.size()==4,List.copyOf(values));
@@ -1275,15 +1280,55 @@ public final class IdentityService {
         if(version<1 || offsets==null || offsets.size()!=4) throw new IllegalArgumentException();
         var kinds=EnumSet.noneOf(OccupationResourceKind.class);
         for(var offset:offsets) if(offset==null || offset.resourceKind()==null || offset.beforeSeconds()<0 ||
-            offset.afterSeconds()<0 || !kinds.add(offset.resourceKind())) throw new IllegalArgumentException();
+            offset.afterSeconds()<0 || offset.bufferSeconds()<0 || !kinds.add(offset.resourceKind())) throw new IllegalArgumentException();
         return tx.execute(status->{
             lockAuthority(actor);
             if(jdbc.update("UPDATE exam_item SET version=version+1 WHERE tenant_id=? AND id=? AND version=?",
                 actor.tenantId(),id,version)!=1){examItem(actor,tenantId,id);throw new Conflict();}
             jdbc.update("DELETE FROM exam_occupation_offset WHERE tenant_id=? AND exam_item_id=?",actor.tenantId(),id);
-            for(var offset:offsets) jdbc.update("INSERT INTO exam_occupation_offset VALUES (?,?,?,?,?)",
-                actor.tenantId(),id,offset.resourceKind().name(),offset.beforeSeconds(),offset.afterSeconds());
+            for(var offset:offsets) jdbc.update("INSERT INTO exam_occupation_offset(tenant_id,exam_item_id,resource_kind,before_seconds,after_seconds,buffer_seconds) VALUES (?,?,?,?,?,?)",
+                actor.tenantId(),id,offset.resourceKind().name(),offset.beforeSeconds(),offset.afterSeconds(),offset.bufferSeconds());
             return examOccupationOffsets(actor,tenantId,id);
+        });
+    }
+
+    public record FulfillmentPolicy(UUID tenantId,long version,boolean reviewed,int lateGraceSeconds,int noShowReviewSeconds) {}
+    public static FulfillmentPolicy readFulfillmentPolicyInTx(JdbcTemplate j,UUID tenantId){
+        return j.query("""
+            SELECT version, reviewed, late_grace_seconds, no_show_review_seconds
+            FROM tenant_fulfillment_policy WHERE tenant_id = ?
+            """, rs -> rs.next()
+                ? new FulfillmentPolicy(tenantId, rs.getLong(1), rs.getBoolean(2), rs.getInt(3), rs.getInt(4))
+                : new FulfillmentPolicy(tenantId, 0L, false, 300, 900),
+            tenantId);
+    }
+    public FulfillmentPolicy fulfillmentPolicy(Actor actor,UUID tenantId){
+        if(!actor.tenantId().equals(tenantId)) throw new Denied();
+        requireAdmin(actor);
+        return readFulfillmentPolicyInTx(jdbc, tenantId);
+    }
+    public FulfillmentPolicy upsertFulfillmentPolicy(Actor actor,UUID tenantId,long expectedVersion,boolean reviewed,int lateGraceSeconds,int noShowReviewSeconds){
+        if(!actor.tenantId().equals(tenantId)) throw new Denied();
+        if(expectedVersion<0 || lateGraceSeconds<0 || noShowReviewSeconds<lateGraceSeconds) throw new IllegalArgumentException();
+        return tx.execute(status->{
+            lockAuthority(actor);
+            var cur = readFulfillmentPolicyInTx(jdbc, tenantId);
+            if(cur.version()!=expectedVersion) throw new Conflict();
+            if(cur.version()==0L){
+                jdbc.update("""
+                    INSERT INTO tenant_fulfillment_policy(tenant_id,version,reviewed,late_grace_seconds,no_show_review_seconds,updated_by)
+                    VALUES (?,1,?,?,?,?)
+                    """, tenantId, reviewed, lateGraceSeconds, noShowReviewSeconds, actor.id());
+            } else {
+                int u = jdbc.update("""
+                    UPDATE tenant_fulfillment_policy
+                    SET version=version+1, reviewed=?, late_grace_seconds=?, no_show_review_seconds=?,
+                        updated_by=?, updated_at=clock_timestamp()
+                    WHERE tenant_id=? AND version=?
+                    """, reviewed, lateGraceSeconds, noShowReviewSeconds, actor.id(), tenantId, expectedVersion);
+                if(u!=1) throw new Conflict();
+            }
+            return readFulfillmentPolicyInTx(jdbc, tenantId);
         });
     }
 
@@ -1470,6 +1515,13 @@ public final class IdentityService {
                 case RECOVERY_PENDING -> true;
             };
             if(!allowed) throw new Conflict();
+            if(next==ResourceOperatingStatus.AVAILABLE){
+                Integer activeBlocks=jdbc.queryForObject("""
+                    SELECT count(*) FROM incident
+                    WHERE tenant_id=? AND resource_kind=? AND resource_id=? AND status IN ('OPEN','RECOVERY_PENDING')
+                    """,Integer.class,actor.tenantId(),kind.name(),id);
+                if(activeBlocks!=null && activeBlocks>0) throw new Conflict();
+            }
             jdbc.update("UPDATE "+calendarResourceTable(kind)+" SET operating_status=?,version=version+1 WHERE tenant_id=? AND id=?",
                 next.name(),actor.tenantId(),id);
             return readResourceSafety(actor,kind,id,current+1);
@@ -1756,6 +1808,54 @@ public final class IdentityService {
 
     public static void validateBookingActionInTx(BookingRules rules, BookingAction action, Instant start, Instant now) {
         BookingResourceSupport.validateAction(rules, action, start, now);
+    }
+
+    public record OperatorContext(JdbcTemplate jdbc, Self identity, UUID departmentId) {}
+    public record IncidentReportContext(JdbcTemplate jdbc, Self identity, UUID departmentId, boolean isOperator, UUID staffResourceId) {}
+
+    /**
+     * D-M07-01: Authoritative root transaction for OPERATOR role (explicitly granted to active staff, dept-scoped).
+     * ADMIN does NOT automatically receive OPERATOR permission.
+     */
+    public <T> T withOperatorTransaction(Actor actor, UUID tenantId, java.util.function.Function<OperatorContext, T> work) {
+        if (actor == null || tenantId == null || work == null) throw new IllegalArgumentException();
+        if (!actor.tenantId().equals(tenantId)) throw new Denied();
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("operator transaction must own its root READ COMMITTED transaction");
+        }
+        return tx.execute(status -> {
+            var identity = lockSessionIdentity(actor);
+            if (!identity.roles().contains("OPERATOR") || identity.staffId() == null || identity.departmentId() == null) {
+                throw new Denied();
+            }
+            return work.apply(new OperatorContext(jdbc, identity, identity.departmentId()));
+        });
+    }
+
+    /**
+     * D-M07-01: Authoritative root transaction for POST /incidents (OPERATOR or scoped EXAM_STAFF).
+     */
+    public <T> T withIncidentReportTransaction(Actor actor, UUID tenantId, java.util.function.Function<IncidentReportContext, T> work) {
+        if (actor == null || tenantId == null || work == null) throw new IllegalArgumentException();
+        if (!actor.tenantId().equals(tenantId)) throw new Denied();
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("incident report transaction must own its root READ COMMITTED transaction");
+        }
+        return tx.execute(status -> {
+            var identity = lockSessionIdentity(actor);
+            boolean isOp = identity.roles().contains("OPERATOR");
+            boolean isStaff = identity.roles().contains("EXAM_STAFF");
+            if ((!isOp && !isStaff) || identity.staffId() == null || identity.departmentId() == null) {
+                throw new Denied();
+            }
+            UUID srId = null;
+            if (isStaff) {
+                var resIds = jdbc.query("SELECT id FROM staff_resource WHERE tenant_id=? AND staff_id=?",
+                    (r, n) -> r.getObject(1, UUID.class), tenantId, identity.staffId());
+                if (!resIds.isEmpty()) srId = resIds.getFirst();
+            }
+            return work.apply(new IncidentReportContext(jdbc, identity, identity.departmentId(), isOp, srId));
+        });
     }
 
     public <T> T withSystemTenantTransaction(UUID tenantId, java.util.function.Function<JdbcTemplate, T> work) {

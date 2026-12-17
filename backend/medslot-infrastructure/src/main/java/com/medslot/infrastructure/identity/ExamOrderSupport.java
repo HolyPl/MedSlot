@@ -182,8 +182,8 @@ final class ExamOrderSupport {
             (r,n)->new EquipmentNeed(r.getString(1),r.getInt(2)),a.tenantId(),ref);
         var staff=jdbc.query("SELECT (v->>'kind'),(v->>'quantity')::int FROM exam_rule_snapshot s CROSS JOIN LATERAL jsonb_array_elements(payload->'staff') v WHERE tenant_id=? AND s.id=?",
             (r,n)->new StaffNeed(StaffResourceKind.valueOf(r.getString(1)),r.getInt(2)),a.tenantId(),ref);
-        var offset=jdbc.query("SELECT v->>'resource_kind',(v->>'before_seconds')::int,(v->>'after_seconds')::int FROM exam_rule_snapshot s CROSS JOIN LATERAL jsonb_array_elements(payload->'offsets') v WHERE tenant_id=? AND s.id=?",
-            (r,n)->new OccupationOffset(OccupationResourceKind.valueOf(r.getString(1)),r.getInt(2),r.getInt(3)),a.tenantId(),ref);
+        var offset=jdbc.query("SELECT v->>'resource_kind',(v->>'before_seconds')::int,(v->>'after_seconds')::int,COALESCE((v->>'buffer_seconds')::int,0) FROM exam_rule_snapshot s CROSS JOIN LATERAL jsonb_array_elements(payload->'offsets') v WHERE tenant_id=? AND s.id=?",
+            (r,n)->new OccupationOffset(OccupationResourceKind.valueOf(r.getString(1)),r.getInt(2),r.getInt(3),r.getInt(4)),a.tenantId(),ref);
         var combos=jdbc.query("""
             SELECT (v->>'id')::uuid,
               ARRAY(SELECT jsonb_array_elements_text(v->'equipmentIds'))::uuid[],

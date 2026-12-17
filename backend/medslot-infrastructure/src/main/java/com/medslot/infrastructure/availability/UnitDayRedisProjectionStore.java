@@ -76,7 +76,7 @@ public final class UnitDayRedisProjectionStore implements AutoCloseable {
     }
 
     public String prefix(SliceKey k) {
-        return namespace + ":ms:c2:v1:{" + k.tenantId() + "|" + k.unitId() + "|" + k.utcDay() + "|" + k.deltaMicros() + "}";
+        return namespace + ":ms:c2:v2:{" + k.tenantId() + "|" + k.unitId() + "|" + k.utcDay() + "|" + k.deltaMicros() + "}";
     }
 
     public byte[] headKey(SliceKey k) {

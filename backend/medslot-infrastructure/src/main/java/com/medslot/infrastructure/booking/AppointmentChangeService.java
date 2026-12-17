@@ -156,16 +156,16 @@ public final class AppointmentChangeService {
     ) {}
 
     // Internal persisted snapshot DTOs for CHANGE_V1 JSONB
-    private record PersistedUnit(String resourceKind, UUID resourceId, UUID unitId, long startMicros, long endMicros) {}
-    private record PersistedSub(UUID combinationId, String resourceKind, UUID sourceId, UUID targetId) {}
-    private record PersistedTaskSlot(
+    public record PersistedUnit(String resourceKind, UUID resourceId, UUID unitId, long startMicros, long endMicros) {}
+    public record PersistedSub(UUID combinationId, String resourceKind, UUID sourceId, UUID targetId) {}
+    public record PersistedTaskSlot(
         UUID taskId, UUID itemId, UUID ruleRef, String ruleDigest, UUID combinationId,
         long oldTaskVersion, long serviceStartMicros, long serviceEndMicros,
         long patientStartMicros, long patientEndMicros,
         List<PersistedUnit> units, List<PersistedSub> substitutions,
         List<ResourceVersion> resourceVersions, List<QuotaExpectation> quotaExpectations
     ) {}
-    private record PersistedSnapshot(List<PersistedTaskSlot> tasks) {}
+    public record PersistedSnapshot(List<PersistedTaskSlot> tasks) {}
 
     private final DataSource dataSource;
     private final JdbcTemplate readJdbc;
@@ -412,9 +412,11 @@ public final class AppointmentChangeService {
 
         SolveFacadeResult solved;
         try {
-            solved = OrderCandidateFacade.solveRescheduleAsPatient(
+            UUID revocableOwnOfferId = WaitlistDeltaSupport.findPendingChangeOfferIdForAppointment(
+                readJdbc, tenantId, appt.appointmentId()).orElse(null);
+            solved = OrderCandidateFacade.solveRescheduleAsPatientExcludingOwnOffer(
                 identity, patientActor, tenantId, appt.orderId(), appt.orderRevision(),
-                appt.holdId(), movableItemIds, req.windowStart(), req.windowEnd(),
+                appt.holdId(), movableItemIds, revocableOwnOfferId, req.windowStart(), req.windowEnd(),
                 effectiveConstraints, solveBudgetMs, routingMode, cpSatDelegate);
         } catch (IdentityService.Denied d) {
             throw new HoldException(ErrorCode.UNAUTHORIZED, "patient authorization failed", d);
@@ -544,7 +546,8 @@ public final class AppointmentChangeService {
                 appt.appointmentId(), appt.holdId(), OP_RESCHEDULE, planId, appt.version(),
                 affectedIds, req.reason(), expiresAt, oldJson, newJson);
 
-            pendingRows.add(new PendingChangeRow(planId, rank, affectedIds, oldJson, newJson, "{}", digest, solved.asOf(), expiresAt));
+            pendingRows.add(new PendingChangeRow(planId, rank, affectedIds, oldJson, newJson,
+                PatientConstraintCodec.serializeV2(rawConstraints), digest, solved.asOf(), expiresAt));
             candidateViews.add(new ChangePlanCandidateView(
                 planId, rank, OP_RESCHEDULE, digest, expiresAt, appt.version(),
                 affectedIds, fixedIds,
@@ -635,11 +638,11 @@ public final class AppointmentChangeService {
                         throw new IdentityService.NotFound();
                     }
 
-                    // 3. Lock appointment_change row & verify action, state, digest, ownership, version, TTL
+                    // 3. Lock appointment_change row & verify action, purpose, state, digest, ownership, version, TTL
                     var changes = jdbc.query("""
                         SELECT principal_id, patient_id, appointment_id, hold_id, action, expected_version,
                                old_snapshot::text, new_snapshot::text, affected_task_ids::text,
-                               reason, plan_digest, expires_at, state
+                               reason, plan_digest, expires_at, state, purpose
                         FROM appointment_change
                         WHERE tenant_id = ? AND id = ?
                         FOR UPDATE
@@ -649,12 +652,16 @@ public final class AppointmentChangeService {
                             rs.getString(5), rs.getLong(6),
                             rs.getString(7), rs.getString(8), rs.getString(9),
                             rs.getString(10), rs.getString(11),
-                            rs.getObject(12, OffsetDateTime.class).toInstant(), rs.getString(13)
+                            rs.getObject(12, OffsetDateTime.class).toInstant(), rs.getString(13),
+                            rs.getString(14)
                         }, tenantId, cmd.planId());
                     if (changes.isEmpty()) {
                         throw new HoldException(ErrorCode.CONFLICT, "change plan not found");
                     }
                     var ch = changes.getFirst();
+                    if (!"BOOKING".equals(ch[13])) {
+                        throw new HoldException(ErrorCode.CONFLICT, "waitlist change plan cannot be submitted via ordinary cancel/reschedule API");
+                    }
                     if (!self.principalId().equals(ch[0]) || !self.patientId().equals(ch[1])
                         || !appointmentId.equals(ch[2]) || !holdId.equals(ch[3])) {
                         throw new HoldException(ErrorCode.UNAUTHORIZED, "change plan does not belong to this appointment/patient");
@@ -700,11 +707,16 @@ public final class AppointmentChangeService {
                     var allTasks = loadLockedTasks(jdbc, tenantId, appointmentId);
 
                     if (OP_CANCEL.equals(expectedAction)) {
+                        WaitlistDeltaSupport.revokePendingChangeWaitlistForAppointmentInTx(
+                            jdbc, outbox, tenantId, appointmentId, "APPOINTMENT_CANCELLED", now, true);
                         return applyCancelInTx(jdbc, self, tenantId, appointmentId, holdId, orderId, orderRev,
                             apptVer, cmd, reqDigest, allTasks, affectedTaskIds, oldJson, now, nowOdt, hook);
                     } else {
+                        WaitlistDeltaSupport.revokePendingChangeWaitlistForAppointmentInTx(
+                            jdbc, outbox, tenantId, appointmentId, "APPOINTMENT_RESCHEDULED", now, true);
                         return applyRescheduleInTx(jdbc, patientActor, self, tenantId, appointmentId, holdId, orderId, orderRev,
-                            apptVer, cmd, reqDigest, allTasks, affectedTaskIds, oldJson, newJson, now, nowOdt, hook);
+                            apptVer, cmd, reqDigest, allTasks, affectedTaskIds, oldJson, newJson, now, nowOdt, hook,
+                            null, null, null, null);
                     }
                 });
             } catch (HoldException hex) {
@@ -877,11 +889,142 @@ public final class AppointmentChangeService {
         return result;
     }
 
+    public record WaitlistChangeApplyResult(
+        ChangeCommitResult commitResult,
+        ChangeDiffResult diff
+    ) {}
+
+    /**
+     * Same-transaction authoritative CHANGE waitlist acceptance kernel (D-M05-02 §6.2, §8.4).
+     * Caller holds tenant root lock and has verified offer/entry/digest/DB-clock/owner; this method:
+     * 1. Verifies appointment_change.purpose = 'WAITLIST' and bindings to (entryId, offerId).
+     * 2. Removes ONLY this offer's WAITLIST_DELTA booking_span_guard rows (zero external window!).
+     * 3. Converts this offer's delta stock/quota reservations (converted_at = now) and applies B <- B + (n - o) - a = B - l.
+     * 4. Reuses the exact GiST self-overlap safe swap, preserving fixed tasks, old Hold identity, and actual_usage.
+     * 5. Advances appointment/task/day versions, marks appointment_change APPLIED, and emits waitlistManaged ResourcesReleased.
+     */
+    public WaitlistChangeApplyResult applyWaitlistChangeOfferInTx(
+        JdbcTemplate jdbc, Actor patientActor, Self self, UUID tenantId, UUID appointmentId,
+        UUID changeId, String expectedPlanDigest, UUID waitlistEntryId, UUID waitlistOfferId, UUID waitlistChainId,
+        Instant now, OffsetDateTime nowOdt, ChangeFaultHook faultHook
+    ) {
+        ChangeFaultHook hook = faultHook == null ? p -> {} : faultHook;
+        var apptRows = jdbc.query("""
+            SELECT hold_id, patient_id, order_id, order_revision, status, version
+            FROM appointment
+            WHERE tenant_id = ? AND id = ?
+            FOR UPDATE
+            """, (rs, n) -> new Object[]{
+                rs.getObject(1, UUID.class), rs.getObject(2, UUID.class),
+                rs.getObject(3, UUID.class), rs.getLong(4),
+                rs.getString(5), rs.getLong(6)
+            }, tenantId, appointmentId);
+        if (apptRows.isEmpty()) throw new IdentityService.NotFound();
+        var aRow = apptRows.getFirst();
+        UUID holdId = (UUID) aRow[0];
+        UUID apptPatientId = (UUID) aRow[1];
+        UUID orderId = (UUID) aRow[2];
+        long orderRev = (Long) aRow[3];
+        String apptStatus = (String) aRow[4];
+        long apptVer = (Long) aRow[5];
+        if (!self.patientId().equals(apptPatientId)) throw new IdentityService.NotFound();
+        if ("CANCELLED".equals(apptStatus) || "COMPLETED".equals(apptStatus)) {
+            throw new HoldException(ErrorCode.INVALID_STATE, "appointment is terminal: " + apptStatus);
+        }
+
+        var changes = jdbc.query("""
+            SELECT principal_id, patient_id, appointment_id, hold_id, action, expected_version,
+                   old_snapshot::text, new_snapshot::text, affected_task_ids::text,
+                   reason, plan_digest, expires_at, state, purpose, waitlist_entry_id, waitlist_offer_id
+            FROM appointment_change
+            WHERE tenant_id = ? AND id = ?
+            FOR UPDATE
+            """, (rs, n) -> new Object[]{
+                rs.getObject(1, UUID.class), rs.getObject(2, UUID.class),
+                rs.getObject(3, UUID.class), rs.getObject(4, UUID.class),
+                rs.getString(5), rs.getLong(6),
+                rs.getString(7), rs.getString(8), rs.getString(9),
+                rs.getString(10), rs.getString(11),
+                rs.getObject(12, OffsetDateTime.class).toInstant(), rs.getString(13),
+                rs.getString(14), rs.getObject(15, UUID.class), rs.getObject(16, UUID.class)
+            }, tenantId, changeId);
+        if (changes.isEmpty()) throw new HoldException(ErrorCode.CONFLICT, "waitlist change plan not found");
+        var ch = changes.getFirst();
+        if (!"WAITLIST".equals(ch[13]) || !waitlistEntryId.equals(ch[14]) || !waitlistOfferId.equals(ch[15])) {
+            throw new HoldException(ErrorCode.CONFLICT, "appointment_change waitlist binding mismatch");
+        }
+        if (!self.principalId().equals(ch[0]) || !self.patientId().equals(ch[1])
+            || !appointmentId.equals(ch[2]) || !holdId.equals(ch[3]) || !OP_RESCHEDULE.equals(ch[4])) {
+            throw new HoldException(ErrorCode.UNAUTHORIZED, "waitlist change plan ownership mismatch");
+        }
+        if (!"VERIFIED".equals(ch[12])) {
+            throw new HoldException(ErrorCode.INVALID_STATE, "waitlist change plan already consumed/revoked");
+        }
+        if (!expectedPlanDigest.equals(ch[10])) {
+            throw new HoldException(ErrorCode.CONFLICT, "waitlist change plan digest mismatch");
+        }
+        long expectedApptVer = (Long) ch[5];
+        if (apptVer != expectedApptVer) {
+            throw new HoldException(ErrorCode.STALE, "appointment version changed since CHANGE offer was issued");
+        }
+        String oldJson = toJson(fromJson((String) ch[6], PersistedSnapshot.class));
+        String newJson = toJson(fromJson((String) ch[7], PersistedSnapshot.class));
+        List<UUID> affectedTaskIds = parseUuidList((String) ch[8]);
+        String reason = (String) ch[9];
+        Instant changeExpiresAt = (Instant) ch[11];
+        String recomputed = computeChangePlanDigest(tenantId, self.principalId(), self.patientId(),
+            appointmentId, holdId, OP_RESCHEDULE, changeId, expectedApptVer,
+            affectedTaskIds, reason, changeExpiresAt, oldJson, newJson);
+        if (!recomputed.equals(ch[10])) {
+            throw new HoldException(ErrorCode.CONFLICT, "waitlist change plan canonical digest verification failed");
+        }
+
+        // Lock booking_hold and all exam_task rows
+        jdbc.queryForObject("SELECT id FROM booking_hold WHERE tenant_id = ? AND id = ? FOR UPDATE", UUID.class, tenantId, holdId);
+        var allTasks = loadLockedTasks(jdbc, tenantId, appointmentId);
+
+        // Remove ONLY this offer's WAITLIST_DELTA guard rows (still inside same root tx -> zero external window!)
+        jdbc.update("""
+            DELETE FROM booking_span_guard
+            WHERE tenant_id = ? AND source_kind = 'WAITLIST_DELTA' AND offer_id = ?
+            """, tenantId, waitlistOfferId);
+
+        // Convert active delta stock/quota reservations (converted_at = now) & collect already-held positive deltas a_b
+        var convertedDelta = new LinkedHashMap<BucketKey, Long>();
+        jdbc.query("""
+            UPDATE waitlist_delta_stock_reservation
+            SET converted_at = ?
+            WHERE tenant_id = ? AND offer_id = ? AND released_at IS NULL AND converted_at IS NULL
+            RETURNING consumable_id, quantity
+            """, (rs, n) -> {
+                convertedDelta.merge(new BucketKey("STOCK", rs.getObject(1, UUID.class)), rs.getLong(2), Math::addExact);
+                return null;
+            }, nowOdt, tenantId, waitlistOfferId);
+        jdbc.query("""
+            UPDATE waitlist_delta_quota_reservation
+            SET converted_at = ?
+            WHERE tenant_id = ? AND offer_id = ? AND released_at IS NULL AND converted_at IS NULL
+            RETURNING bucket_id, quantity
+            """, (rs, n) -> {
+                convertedDelta.merge(new BucketKey("QUOTA", rs.getObject(1, UUID.class)), rs.getLong(2), Math::addExact);
+                return null;
+            }, nowOdt, tenantId, waitlistOfferId);
+
+        var cmd = new ChangeCommitCommand(changeId, expectedPlanDigest, expectedApptVer, UUID.randomUUID());
+        var diffHolder = new ChangeDiffResult[1];
+        ChangeCommitResult res = applyRescheduleInTx(jdbc, patientActor, self, tenantId, appointmentId, holdId,
+            orderId, orderRev, apptVer, cmd, null, allTasks, affectedTaskIds, oldJson, newJson, now, nowOdt, hook,
+            waitlistOfferId, waitlistChainId, convertedDelta, diffHolder);
+        return new WaitlistChangeApplyResult(res, diffHolder[0]);
+    }
+
     private ChangeCommitResult applyRescheduleInTx(
         JdbcTemplate jdbc, Actor patientActor, Self self, UUID tenantId, UUID appointmentId, UUID holdId,
         UUID orderId, long orderRev, long apptVer, ChangeCommitCommand cmd, String reqDigest,
         List<TaskStateRow> allTasks, List<UUID> affectedTaskIds, String oldJson, String newJson,
-        Instant now, OffsetDateTime nowOdt, ChangeFaultHook hook
+        Instant now, OffsetDateTime nowOdt, ChangeFaultHook hook,
+        UUID waitlistOfferId, UUID waitlistChainId, Map<BucketKey, Long> convertedDeltaByBucket,
+        ChangeDiffResult[] diffOut
     ) {
         PersistedSnapshot oldSnap = fromJson(oldJson, PersistedSnapshot.class);
         PersistedSnapshot newSnap = fromJson(newJson, PersistedSnapshot.class);
@@ -1078,18 +1221,22 @@ public final class AppointmentChangeService {
                 tenantId, dk.subjectKind(), dk.subjectId(), dk.utcDay());
         }
 
-        // 1) Apply net quantity deltas conditionally
+        // 1) Apply net quantity deltas conditionally:
+        //    Ordinary reschedule: delta = n - o
+        //    Waitlist CHANGE accept (§6.2): B already holds +a_b, so net balance adjustment is (n - o) - a_b = -l_b!
         for (var e : diff.byBucket().entrySet()) {
             BucketKey bk = e.getKey();
             BucketDelta bd = e.getValue();
-            if (bd.delta() == 0L) continue;
+            long alreadyHeld = convertedDeltaByBucket == null ? 0L : convertedDeltaByBucket.getOrDefault(bk, 0L);
+            long netAdj = Math.subtractExact(bd.delta(), alreadyHeld);
+            if (netAdj == 0L) continue;
             if ("STOCK".equals(bk.kind())) {
                 int upd = jdbc.update("""
                     UPDATE stock_balance SET reserved = reserved + ?, version = version + 1
                     WHERE tenant_id = ? AND consumable_id = ?
                       AND reserved + ? >= 0
                       AND reserved + consumed + ? <= (SELECT initial_quantity FROM consumable_resource WHERE tenant_id = ? AND id = ?)
-                    """, bd.delta(), tenantId, bk.bucketId(), bd.delta(), bd.delta(), tenantId, bk.bucketId());
+                    """, netAdj, tenantId, bk.bucketId(), netAdj, netAdj, tenantId, bk.bucketId());
                 if (upd != 1) throw new HoldException(ErrorCode.INSUFFICIENT_STOCK, "conditional stock delta failed for " + bk.bucketId());
             } else {
                 int upd = jdbc.update("""
@@ -1097,10 +1244,11 @@ public final class AppointmentChangeService {
                     WHERE tenant_id = ? AND bucket_id = ?
                       AND general_held + ? >= 0
                       AND general_held + general_used + ? <= (SELECT general_capacity FROM resource_quota_bucket WHERE tenant_id = ? AND id = ?)
-                    """, bd.delta(), tenantId, bk.bucketId(), bd.delta(), bd.delta(), tenantId, bk.bucketId());
+                    """, netAdj, tenantId, bk.bucketId(), netAdj, netAdj, tenantId, bk.bucketId());
                 if (upd != 1) throw new HoldException(ErrorCode.INSUFFICIENT_QUOTA, "conditional quota delta failed for " + bk.bucketId());
             }
         }
+        if (diffOut != null && diffOut.length > 0) diffOut[0] = diff;
         hook.onStage(ChangeFaultPoint.AFTER_BALANCE_DELTA);
 
         // 2) GiST self-overlap safe swap: FIRST exit ALL old target rows from active exclusion set
@@ -1185,13 +1333,15 @@ public final class AppointmentChangeService {
             jdbc.queryForObject("SELECT status FROM appointment WHERE tenant_id=? AND id=?", String.class, tenantId, appointmentId),
             completedCount, cancelledCount, List.copyOf(actuallyChangedTaskIds), now, relView, false);
 
-        insertChangeReceipt(jdbc, tenantId, self.principalId(), OP_RESCHEDULE, cmd.idempotencyKey(), reqDigest, holdId, nowOdt, result);
+        if (waitlistOfferId == null) {
+            insertChangeReceipt(jdbc, tenantId, self.principalId(), OP_RESCHEDULE, cmd.idempotencyKey(), reqDigest, holdId, nowOdt, result);
+        }
         hook.onStage(ChangeFaultPoint.AFTER_RECEIPT);
 
         outbox.append(tenantId.toString(),
             HoldEventEnvelope.appointmentRescheduledEventId(tenantId, appointmentId, newApptVer),
             HoldEventEnvelope.appointmentRescheduled(tenantId, appointmentId, cmd.planId(), newApptVer, actuallyChangedTaskIds, now));
-        emitResourcesReleasedIfNonEmpty(jdbc, tenantId, appointmentId, cmd.planId(), newApptVer, diff, now);
+        emitResourcesReleasedIfNonEmpty(jdbc, tenantId, appointmentId, cmd.planId(), newApptVer, diff, now, waitlistChainId, waitlistOfferId);
         hook.onStage(ChangeFaultPoint.AFTER_OUTBOX);
 
         return result;
@@ -1588,6 +1738,13 @@ public final class AppointmentChangeService {
     private void emitResourcesReleasedIfNonEmpty(
         JdbcTemplate jdbc, UUID tenantId, UUID appointmentId, UUID changeId, long newApptVer, ChangeDiffResult diff, Instant now
     ) {
+        emitResourcesReleasedIfNonEmpty(jdbc, tenantId, appointmentId, changeId, newApptVer, diff, now, null, null);
+    }
+
+    private void emitResourcesReleasedIfNonEmpty(
+        JdbcTemplate jdbc, UUID tenantId, UUID appointmentId, UUID changeId, long newApptVer, ChangeDiffResult diff,
+        Instant now, UUID waitlistChainId, UUID waitlistOfferId
+    ) {
         var releasedUnits = new ArrayList<Map<String, Object>>();
         for (var e : diff.bySubject().entrySet()) {
             if (!"UNIT".equals(e.getKey().kind())) continue;
@@ -1612,7 +1769,8 @@ public final class AppointmentChangeService {
             long watermark = wms.isEmpty() ? 0L : wms.getFirst();
             outbox.append(tenantId.toString(),
                 HoldEventEnvelope.resourcesReleasedEventId(tenantId, appointmentId, changeId),
-                HoldEventEnvelope.resourcesReleased(tenantId, appointmentId, changeId, newApptVer, releasedUnits, releasedQtys, watermark, now));
+                HoldEventEnvelope.resourcesReleased(tenantId, appointmentId, changeId, newApptVer,
+                    releasedUnits, releasedQtys, watermark, waitlistChainId, waitlistOfferId, now));
         }
     }
 
@@ -1738,7 +1896,7 @@ public final class AppointmentChangeService {
         return new ReleaseSummaryView(unitRelCount, netDeltas, relQtys);
     }
 
-    private static String computeChangePlanDigest(
+    public static String computeChangePlanDigest(
         UUID tenantId, UUID principalId, UUID patientId, UUID appointmentId, UUID holdId,
         String action, UUID planId, long expectedVersion, List<UUID> affectedTaskIds,
         String reason, Instant expiresAt, String oldJson, String newJson

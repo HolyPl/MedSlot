@@ -270,7 +270,7 @@ public final class InternalAvailabilityEvaluator {
         var requirements = new ArrayList<OffsetAvailability.Requirement>();
         requirements.add(new OffsetAvailability.Requirement("PATIENT",
             Duration.ofSeconds(-(long) patientOffset.beforeSeconds()),
-            Duration.ofSeconds((long) rule.durationSeconds() + patientOffset.afterSeconds()),
+            Duration.ofSeconds((long) rule.durationSeconds() + patientOffset.plannedAfterSeconds()),
             freeResult.patientFreeWindows()));
 
         var selectedKeys = new ArrayList<ResourceKey>();
@@ -288,7 +288,7 @@ public final class InternalAvailabilityEvaluator {
             requirements.add(new OffsetAvailability.Requirement(
                 "UNIT:" + unit.unitId(),
                 Duration.ofSeconds(-(long) offset.beforeSeconds()),
-                Duration.ofSeconds((long) rule.durationSeconds() + offset.afterSeconds()),
+                Duration.ofSeconds((long) rule.durationSeconds() + offset.plannedAfterSeconds()),
                 unitFree));
         }
 

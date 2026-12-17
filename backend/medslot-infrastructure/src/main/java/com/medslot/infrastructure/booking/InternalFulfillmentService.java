@@ -131,6 +131,8 @@ public final class InternalFulfillmentService {
                     """, nowOdt, newTaskVer, tenantId, task.id(), task.version());
 
                 var apptState = deriveAndUpdateAppointment(jdbc, tenantId, task.appointmentId(), nowOdt);
+                WaitlistDeltaSupport.revokePendingChangeWaitlistForAppointmentInTx(
+                    jdbc, outbox, tenantId, task.appointmentId(), "APPOINTMENT_CHECKED_IN", now, true);
                 writeTaskReceipt(jdbc, tenantId, self.principalId(), OP_CHECK_IN, command.idempotencyKey(),
                     reqDigest, task.holdId(), task.id(), newTaskVer, now, nowOdt);
                 outbox.append(tenantId.toString(),
@@ -234,11 +236,16 @@ public final class InternalFulfillmentService {
                 }
                 var nowOdt = OffsetDateTime.ofInstant(now, ZoneOffset.UTC);
 
-                // Predicted full intervals [t - before, t + duration + after) for patient and every unit.
+                // Revoke THIS appointment's own pending CHANGE waitlist offer BEFORE checking booking_span_guard
+                // so our own revocable delta does not self-block, while any third-party WAITLIST_DELTA still blocks (§3).
+                WaitlistDeltaSupport.revokePendingChangeWaitlistForAppointmentInTx(
+                    jdbc, outbox, tenantId, task.appointmentId(), "APPOINTMENT_STARTED", now, true);
+
+                // Predicted full intervals [t - before, t + duration + after) for patient and every unit (cleanup c only, NEVER buffer b).
                 Instant predPatientStart = now.minusSeconds(frozen.patientBefore());
                 Instant predPatientEnd = now.plusSeconds(frozen.durationSeconds() + frozen.patientAfter());
 
-                // Check patient actual usage and OTHER active plan overlaps.
+                // Check patient actual usage and ALL active plan + third-party WAITLIST_DELTA overlaps via booking_span_guard.
                 Integer pActual = jdbc.queryForObject("""
                     SELECT count(*) FROM exam_task
                     WHERE tenant_id = ? AND patient_id = ? AND id <> ? AND patient_actual_span IS NOT NULL
@@ -249,16 +256,16 @@ public final class InternalFulfillmentService {
                 if (pActual != null && pActual > 0) {
                     throw new HoldException(ErrorCode.USAGE_BUSY, "patient has conflicting actual usage");
                 }
-                Integer pOtherPlan = jdbc.queryForObject("""
-                    SELECT count(*) FROM hold_item
-                    WHERE tenant_id = ? AND patient_id = ? AND active
-                      AND NOT (hold_id = ? AND item_id = ?)
-                      AND patient_span && tstzrange(?, ?, '[)')
+                Integer pGuardOverlap = jdbc.queryForObject("""
+                    SELECT count(*) FROM booking_span_guard
+                    WHERE tenant_id = ? AND subject_kind = 'PATIENT' AND subject_id = ?
+                      AND NOT (source_kind = 'HOLD_ITEM' AND hold_id = ? AND item_id = ?)
+                      AND span && tstzrange(?, ?, '[)')
                     """, Integer.class, tenantId, task.patientId(), task.holdId(), task.itemId(),
                     OffsetDateTime.ofInstant(predPatientStart, ZoneOffset.UTC),
                     OffsetDateTime.ofInstant(predPatientEnd, ZoneOffset.UTC));
-                if (pOtherPlan != null && pOtherPlan > 0) {
-                    throw new HoldException(ErrorCode.RESOURCE_CONFLICT, "predicted patient span overlaps another scheduled item");
+                if (pGuardOverlap != null && pGuardOverlap > 0) {
+                    throw new HoldException(ErrorCode.RESOURCE_CONFLICT, "predicted patient span overlaps another scheduled item or waitlist delta");
                 }
 
                 // Check current resource safety (AVAILABLE, staff active) and conflicts for every allocated unit.
@@ -282,16 +289,16 @@ public final class InternalFulfillmentService {
                     if (uActual != null && uActual > 0) {
                         throw new HoldException(ErrorCode.USAGE_BUSY, "unit " + a.unitId() + " has conflicting actual_usage");
                     }
-                    Integer uOtherPlan = jdbc.queryForObject("""
-                        SELECT count(*) FROM resource_allocation
-                        WHERE tenant_id = ? AND unit_id = ? AND active
-                          AND NOT (hold_id = ? AND item_id = ?)
+                    Integer uGuardOverlap = jdbc.queryForObject("""
+                        SELECT count(*) FROM booking_span_guard
+                        WHERE tenant_id = ? AND subject_kind = 'UNIT' AND subject_id = ?
+                          AND NOT (source_kind = 'RESOURCE_ALLOCATION' AND hold_id = ? AND item_id = ?)
                           AND span && tstzrange(?, ?, '[)')
                         """, Integer.class, tenantId, a.unitId(), task.holdId(), task.itemId(),
                         OffsetDateTime.ofInstant(predStart, ZoneOffset.UTC),
                         OffsetDateTime.ofInstant(predEnd, ZoneOffset.UTC));
-                    if (uOtherPlan != null && uOtherPlan > 0) {
-                        throw new HoldException(ErrorCode.RESOURCE_CONFLICT, "predicted unit span overlaps another scheduled allocation");
+                    if (uGuardOverlap != null && uGuardOverlap > 0) {
+                        throw new HoldException(ErrorCode.RESOURCE_CONFLICT, "predicted unit span overlaps another scheduled allocation or waitlist delta");
                     }
                     // Check maintenance conflict on predicted span.
                     Integer maint = jdbc.queryForObject("""
@@ -333,11 +340,13 @@ public final class InternalFulfillmentService {
                 }
                 verifyCurrentSafetyRelationsAndQuotaDay(jdbc, tenantId, task, orderId, orderRev, allocs, now);
 
-                // Transition exam_task -> IN_SERVICE and insert open actual_usage rows.
+                // Transition exam_task -> IN_SERVICE (full safety gate passed; clear AT_RISK only here, never on check-in)
                 long newTaskVer = task.version() + 1;
                 int taskUpd = jdbc.update("""
                     UPDATE exam_task
-                    SET status = 'IN_SERVICE', started_at = ?, started_by = ?, version = ?
+                    SET status = 'IN_SERVICE', started_at = ?, started_by = ?,
+                        recovery_status = 'NONE', recovery_reason = NULL, recovery_source_task_id = NULL,
+                        version = ?
                     WHERE tenant_id = ? AND id = ? AND status = 'WAITING' AND version = ?
                     """, nowOdt, self.principalId(), newTaskVer, tenantId, task.id(), task.version());
                 if (taskUpd != 1) throw new HoldException(ErrorCode.STALE, "task state changed concurrently");
@@ -407,10 +416,12 @@ public final class InternalFulfillmentService {
                 outbox.append(tenantId.toString(),
                     HoldEventEnvelope.taskStartedEventId(tenantId, task.id(), newTaskVer),
                     HoldEventEnvelope.taskStarted(tenantId, task.id(), task.appointmentId(), newTaskVer, now));
+                FulfillmentReadSupport.enqueueDelayScanInTx(
+                    jdbc, tenantId, task.id(), newTaskVer, now, now.plusSeconds(frozen.durationSeconds()));
                 cb.onStage(FulfillmentFaultPoint.AFTER_START_OUTBOX);
 
                 return new TaskStateResult(task.id(), task.appointmentId(), task.itemId(), "IN_SERVICE", newTaskVer,
-                    apptState.status(), apptState.version(), now, task.recoveryStatus(), task.recoveryReason(), false);
+                    apptState.status(), apptState.version(), now, "NONE", null, false);
             });
         } catch (HoldException hex) {
             throw hex;
@@ -545,6 +556,8 @@ public final class InternalFulfillmentService {
                 }
 
                 var apptState = deriveAndUpdateAppointment(jdbc, tenantId, task.appointmentId(), nowOdt);
+                WaitlistDeltaSupport.revokePendingChangeWaitlistForAppointmentInTx(
+                    jdbc, outbox, tenantId, task.appointmentId(), "APPOINTMENT_COMPLETED", now, true);
                 cb.onStage(FulfillmentFaultPoint.AFTER_COMPLETE_AGGREGATE);
 
                 writeTaskReceipt(jdbc, tenantId, self.principalId(), OP_COMPLETE, command.idempotencyKey(),
@@ -554,6 +567,7 @@ public final class InternalFulfillmentService {
                 outbox.append(tenantId.toString(),
                     HoldEventEnvelope.taskCompletedEventId(tenantId, task.id(), newTaskVer),
                     HoldEventEnvelope.taskCompleted(tenantId, task.id(), task.appointmentId(), newTaskVer, now));
+                FulfillmentReadSupport.enqueueDelayScanInTx(jdbc, tenantId, task.id(), newTaskVer, now, now);
                 if ("COMPLETED".equals(apptState.status())) {
                     outbox.append(tenantId.toString(),
                         HoldEventEnvelope.appointmentCompletedEventId(tenantId, task.appointmentId(), apptState.version()),
@@ -633,6 +647,21 @@ public final class InternalFulfillmentService {
                         rs.getString(10), rs.getString(11)),
                     tenantId, taskId);
             });
+        } catch (IdentityService.Denied denied) {
+            throw new HoldException(ErrorCode.UNAUTHORIZED, "exam staff authorization failed", denied);
+        }
+    }
+
+    /** Authorized EXAM_STAFF list of assigned waiting/in-service tasks with strict (currentStart, taskId) keyset paging. */
+    public FulfillmentReadSupport.StaffTaskPage listAssignedTasks(
+        Actor staffActor, UUID tenantId, LocalDate businessDay, String statusFilter,
+        Instant cursorStart, UUID cursorTaskId, int limit
+    ) {
+        try {
+            return identity.withExamStaffTransaction(staffActor, tenantId, ctx ->
+                FulfillmentReadSupport.listAssignedTasksInTx(
+                    ctx.jdbc(), tenantId, ctx.identity().departmentId(), ctx.staffResourceId(),
+                    businessDay, statusFilter, cursorStart, cursorTaskId, limit));
         } catch (IdentityService.Denied denied) {
             throw new HoldException(ErrorCode.UNAUTHORIZED, "exam staff authorization failed", denied);
         }

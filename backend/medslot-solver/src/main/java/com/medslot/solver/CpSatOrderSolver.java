@@ -159,16 +159,29 @@ public final class CpSatOrderSolver {
         var startDayVars = new IntVar[n];
         var endDayVars = new IntVar[n];
 
-        // Collect all distinct dates and compute safe integer time bounds
+        // Collect all distinct dates and compute safe integer time bounds (including BETTER fixed spans if present)
+        WaitlistSolveSpec ws = problem.waitlistSpec();
+        ImprovementSpec impSpec = ws == null ? null : ws.improvement();
         var allDays = new TreeSet<LocalDate>();
         long globalMinStart = Long.MAX_VALUE, globalMaxEnd = Long.MIN_VALUE;
         for (TaskSpec t : problem.tasks()) {
             for (CandidateOption opt : t.options()) {
                 allDays.add(opt.serviceStartDay());
                 allDays.add(opt.serviceEndDay());
-                globalMinStart = Math.min(globalMinStart, opt.startUs());
-                globalMaxEnd = Math.max(globalMaxEnd, opt.endUs());
+                globalMinStart = Math.min(globalMinStart, Math.min(opt.startUs(), opt.patientSpan().startUs()));
+                globalMaxEnd = Math.max(globalMaxEnd, Math.max(opt.endUs(), opt.patientSpan().endUs()));
             }
+        }
+        if (impSpec != null && impSpec.mode() == ImprovementMode.BETTER) {
+            if (impSpec.fixedMaxServiceEndUs() != Long.MIN_VALUE) {
+                globalMinStart = Math.min(globalMinStart, impSpec.fixedMaxServiceEndUs());
+                globalMaxEnd = Math.max(globalMaxEnd, impSpec.fixedMaxServiceEndUs());
+            }
+            for (IntervalMicros fp : impSpec.fixedPatientSpans()) {
+                globalMinStart = Math.min(globalMinStart, fp.startUs());
+                globalMaxEnd = Math.max(globalMaxEnd, fp.endUs());
+            }
+            globalMaxEnd = Math.max(globalMaxEnd, impSpec.oldMaxServiceEndUsH0());
         }
         // Guard int64 range for CP-SAT (keep shifted times within safe 1e14 bound)
         long timeBase = globalMinStart;
@@ -340,6 +353,144 @@ public final class CpSatOrderSolver {
         model.addMaxEquality(maxE, eVars);
         IntVar varH = model.newIntVar(0, maxSpan, "obj_H");
         model.addEquality(varH, LinearExpr.newBuilder().add(maxE).addTerm(minS, -1));
+
+        // 11. Waitlist release-touch witness and strict improvement constraints (§8.2, §8.4)
+        if (ws != null) {
+            var touchLits = new ArrayList<Literal>();
+            var unitWitnessExpr = LinearExpr.newBuilder();
+            boolean hasUnitWitnessVar = false;
+            for (String cid : ws.witnessChoiceIds()) {
+                BoolVar x = xVars.get(cid);
+                if (x != null) {
+                    unitWitnessExpr.add(x);
+                    hasUnitWitnessVar = true;
+                }
+            }
+            if (hasUnitWitnessVar) {
+                BoolVar wUnit = model.newBoolVar("wl_touch_unit");
+                model.addGreaterOrEqual(unitWitnessExpr, 1L).onlyEnforceIf(wUnit);
+                touchLits.add(wUnit);
+            }
+            int rbIdx = 0;
+            for (var be : ws.releaseBucketThresholds().entrySet()) {
+                LinearExprBuilder bExpr = demandByBucket.get(be.getKey());
+                if (bExpr != null) {
+                    BoolVar wB = model.newBoolVar("wl_touch_b_" + (rbIdx++));
+                    model.addGreaterOrEqual(bExpr, be.getValue()).onlyEnforceIf(wB);
+                    touchLits.add(wB);
+                }
+            }
+            // Empty BoolOr is UNSAT (correctly proves infeasible when no witness exists)
+            model.addBoolOr(touchLits.toArray(new Literal[0]));
+
+            if (impSpec != null && impSpec.mode() == ImprovementMode.EARLIER) {
+                var earlyLits = new ArrayList<Literal>();
+                for (var oe : impSpec.oldStartUsByTask().entrySet()) {
+                    Integer ti = taskIndex.get(oe.getKey());
+                    if (ti == null) continue;
+                    long oldShifted = oe.getValue() - timeBase;
+                    if (oldShifted < 0L) {
+                        model.addBoolOr(new Literal[0]); // impossible: every option start >= timeBase > oldStart
+                    } else {
+                        model.addLessOrEqual(sVars[ti], oldShifted);
+                        if (oldShifted >= 1L) {
+                            BoolVar ei = model.newBoolVar("wl_early_" + ti);
+                            model.addLessOrEqual(sVars[ti], oldShifted - 1L).onlyEnforceIf(ei);
+                            earlyLits.add(ei);
+                        }
+                    }
+                }
+                model.addBoolOr(earlyLits.toArray(new Literal[0]));
+            } else if (impSpec != null && impSpec.mode() == ImprovementMode.BETTER) {
+                // Compute complete comparable maxEndTotal (movable + fixed)
+                IntVar maxEndTotal;
+                if (impSpec.fixedMaxServiceEndUs() != Long.MIN_VALUE) {
+                    long fixedEndShifted = impSpec.fixedMaxServiceEndUs() - timeBase;
+                    maxEndTotal = model.newIntVar(0, maxSpan, "wl_maxEndTotal");
+                    IntVar[] allEnds = new IntVar[n + 1];
+                    System.arraycopy(eVars, 0, allEnds, 0, n);
+                    allEnds[n] = model.newConstant(fixedEndShifted);
+                    model.addMaxEquality(maxEndTotal, allEnds);
+                } else {
+                    maxEndTotal = maxE;
+                }
+
+                // Compute complete comparable patient gap W over (movable + fixed) via AddCircuit
+                int fCount = impSpec.fixedPatientSpans().size();
+                int m = n + fCount;
+                IntVar varPatGap;
+                if (m <= 1) {
+                    varPatGap = model.newConstant(0);
+                } else {
+                    IntVar[] pS = new IntVar[m];
+                    IntVar[] pE = new IntVar[m];
+                    for (int i = 0; i < n; i++) {
+                        TaskSpec t = problem.tasks().get(i);
+                        var psExpr = LinearExpr.newBuilder();
+                        var peExpr = LinearExpr.newBuilder();
+                        for (CandidateOption opt : t.options()) {
+                            BoolVar x = xVars.get(opt.choiceId());
+                            psExpr.addTerm(x, opt.patientSpan().startUs() - timeBase);
+                            peExpr.addTerm(x, opt.patientSpan().endUs() - timeBase);
+                        }
+                        pS[i] = model.newIntVar(0, maxSpan, "wl_pS_" + i);
+                        pE[i] = model.newIntVar(0, maxSpan, "wl_pE_" + i);
+                        model.addEquality(pS[i], psExpr);
+                        model.addEquality(pE[i], peExpr);
+                    }
+                    for (int f = 0; f < fCount; f++) {
+                        IntervalMicros iv = impSpec.fixedPatientSpans().get(f);
+                        pS[n + f] = model.newConstant(iv.startUs() - timeBase);
+                        pE[n + f] = model.newConstant(iv.endUs() - timeBase);
+                    }
+                    CircuitConstraint pCircuit = model.addCircuit();
+                    var pgTerms = new ArrayList<IntVar>();
+                    for (int i = 0; i < m; i++) {
+                        pCircuit.addArc(0, i + 1, model.newBoolVar("wl_pz_0_" + (i + 1)));
+                        pCircuit.addArc(i + 1, 0, model.newBoolVar("wl_pz_" + (i + 1) + "_0"));
+                    }
+                    for (int i = 0; i < m; i++) {
+                        for (int j = 0; j < m; j++) {
+                            if (i == j) continue;
+                            BoolVar zij = model.newBoolVar("wl_pz_" + (i + 1) + "_" + (j + 1));
+                            pCircuit.addArc(i + 1, j + 1, zij);
+                            model.addLessOrEqual(pE[i], pS[j]).onlyEnforceIf(zij);
+                            IntVar gij = model.newIntVar(0, maxSpan, "wl_pg_" + i + "_" + j);
+                            model.addEquality(gij, LinearExpr.newBuilder().add(pS[j]).addTerm(pE[i], -1)).onlyEnforceIf(zij);
+                            model.addEquality(gij, 0).onlyEnforceIf(zij.not());
+                            pgTerms.add(gij);
+                        }
+                    }
+                    varPatGap = model.newIntVar(0, maxSpan, "wl_patGap");
+                    model.addEquality(varPatGap, LinearExpr.sum(pgTerms.toArray(new IntVar[0])));
+                }
+
+                // 3-branch strict lexicographic decrease: (P, H, W) < (P0, H0, W0)
+                long p0 = impSpec.oldSoftPenaltyP0();
+                long h0Shifted = impSpec.oldMaxServiceEndUsH0() - timeBase;
+                long w0 = impSpec.oldPatientGapUsW0();
+                var betterBranches = new ArrayList<Literal>();
+                if (p0 >= 1L) {
+                    BoolVar b1 = model.newBoolVar("wl_better_P");
+                    model.addLessOrEqual(varP, p0 - 1L).onlyEnforceIf(b1);
+                    betterBranches.add(b1);
+                }
+                if (h0Shifted >= 1L) {
+                    BoolVar b2 = model.newBoolVar("wl_better_H");
+                    model.addEquality(varP, p0).onlyEnforceIf(b2);
+                    model.addLessOrEqual(maxEndTotal, h0Shifted - 1L).onlyEnforceIf(b2);
+                    betterBranches.add(b2);
+                }
+                if (h0Shifted >= 0L && w0 >= 1L) {
+                    BoolVar b3 = model.newBoolVar("wl_better_W");
+                    model.addEquality(varP, p0).onlyEnforceIf(b3);
+                    model.addEquality(maxEndTotal, h0Shifted).onlyEnforceIf(b3);
+                    model.addLessOrEqual(varPatGap, w0 - 1L).onlyEnforceIf(b3);
+                    betterBranches.add(b3);
+                }
+                model.addBoolOr(betterBranches.toArray(new Literal[0]));
+            }
+        }
 
         return new BuiltModel(model, xVars, varD, varP, varW, varH);
     }

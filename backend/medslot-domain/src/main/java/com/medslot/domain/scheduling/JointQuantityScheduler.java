@@ -275,14 +275,25 @@ public final class JointQuantityScheduler {
             taskConflictDeg[i] = deg;
         }
 
-        // Initial live domains (filter single-option impossible quantities)
+        // Initial live domains (filter single-option impossible quantities and EARLIER hard upper bounds)
+        WaitlistSolveSpec ws = problem.waitlistSpec();
+        if (ws != null && !ws.hasTouchConstraint()) {
+            return new SolveReport(SolveStatus.INFEASIBLE_IN_CANDIDATE_DOMAIN, List.of(), true,
+                0, System.nanoTime() - t0, "EMPTY_WAITLIST_TOUCH_WITNESS", SolveMetrics.ZERO);
+        }
+        ImprovementSpec impSpec = ws == null ? null : ws.improvement();
         BitSet[] live = new BitSet[n];
         long initQtyRemoved = 0;
         for (int i = 0; i < n; i++) {
+            String tid = sortedTasks.get(i).taskId();
+            Long earlierOldStart = (impSpec != null && impSpec.mode() == ImprovementMode.EARLIER)
+                ? impSpec.oldStartUsByTask().get(tid) : null;
             live[i] = new BitSet(taskSize[i]);
             for (int l = 0; l < taskSize[i]; l++) {
                 int g = taskStart[i] + l;
                 if (optHasMissingBucket[g] || !fitsRemaining(optBucketIds[g], optBucketDemands[g], remBal)) {
+                    initQtyRemoved++;
+                } else if (earlierOldStart != null && allOpts[g].startUs() > earlierOldStart) {
                     initQtyRemoved++;
                 } else {
                     live[i].set(l);
@@ -291,14 +302,55 @@ public final class JointQuantityScheduler {
             if (live[i].isEmpty()) {
                 var metrics = new SolveMetrics(0, 0, initQtyRemoved, 0, 0, 0);
                 return new SolveReport(SolveStatus.INFEASIBLE_IN_CANDIDATE_DOMAIN, List.of(), true,
-                    0, System.nanoTime() - t0, "EMPTY_DOMAIN_AFTER_QTY_FILTER:" + sortedTasks.get(i).taskId(), metrics);
+                    0, System.nanoTime() - t0, "EMPTY_DOMAIN_AFTER_QTY_FILTER:" + tid, metrics);
+            }
+        }
+
+        // Precompute waitlist witness & improvement pruning tables when waitlistSpec is present
+        boolean[] optIsUnitWitness = null;
+        long[] relThresholds = null;
+        long[][] optRelDemands = null;
+        boolean[] optStrictlyEarlier = null;
+        if (ws != null) {
+            optIsUnitWitness = new boolean[totalOpts];
+            for (int g = 0; g < totalOpts; g++) {
+                optIsUnitWitness[g] = ws.witnessChoiceIds().contains(allOpts[g].choiceId());
+            }
+            int rbCount = ws.releaseBucketThresholds().size();
+            relThresholds = new long[rbCount];
+            String[] rbKeys = new String[rbCount];
+            int ri = 0;
+            for (var re : ws.releaseBucketThresholds().entrySet()) {
+                rbKeys[ri] = re.getKey();
+                relThresholds[ri] = re.getValue();
+                ri++;
+            }
+            optRelDemands = new long[totalOpts][rbCount];
+            for (int g = 0; g < totalOpts; g++) {
+                var qm = allOpts[g].quantityDemands();
+                for (int r = 0; r < rbCount; r++) {
+                    optRelDemands[g][r] = qm.getOrDefault(rbKeys[r], 0L);
+                }
+            }
+            if (impSpec != null && impSpec.mode() == ImprovementMode.EARLIER) {
+                optStrictlyEarlier = new boolean[totalOpts];
+                for (int i = 0; i < n; i++) {
+                    Long oldS = impSpec.oldStartUsByTask().get(sortedTasks.get(i).taskId());
+                    if (oldS != null) {
+                        for (int l = 0; l < taskSize[i]; l++) {
+                            int g = taskStart[i] + l;
+                            if (allOpts[g].startUs() < oldS) optStrictlyEarlier[g] = true;
+                        }
+                    }
+                }
             }
         }
 
         var state = new DfsState(
             n, rawProblem, sortedTasks, taskStart, taskSize, allOpts, conflicts,
             optBucketIds, optBucketDemands, remBal, remInDeg, outAdj, taskConflictDeg,
-            live, new TopKHeap(topK), maxNodes, deadlineNanos, initQtyRemoved
+            live, new TopKHeap(topK), maxNodes, deadlineNanos, initQtyRemoved,
+            ws, optIsUnitWitness, relThresholds, optRelDemands, optStrictlyEarlier
         );
         state.search(0);
 
@@ -457,6 +509,16 @@ public final class JointQuantityScheduler {
         final long maxNodes;
         final long deadlineNanos;
 
+        // Waitlist witness & improvement pruning state (§8.2, §8.4)
+        final WaitlistSolveSpec waitlistSpec;
+        final boolean[] optIsUnitWitness;
+        final long[] relThresholds;
+        final long[][] optRelDemands;
+        final long[] curRelDemands;
+        final boolean[] optStrictlyEarlier;
+        int curUnitWitnessHits = 0;
+        int curStrictlyEarlierHits = 0;
+
         // Incremental objective tracking for admissible lower bound
         final Map<LocalDate, Integer> dayRefCount = new HashMap<>();
         int curSoftPenalty = 0;
@@ -475,7 +537,9 @@ public final class JointQuantityScheduler {
             int n, OrderProblem rawProblem, List<TaskSpec> sortedTasks, int[] taskStart, int[] taskSize,
             CandidateOption[] allOpts, BitSet[] conflicts, int[][] optBucketIds, long[][] optBucketDemands,
             long[] remBal, int[] remInDeg, List<Integer>[] outAdj, int[] taskConflictDeg,
-            BitSet[] live, TopKHeap heap, long maxNodes, long deadlineNanos, long initQtyRemoved
+            BitSet[] live, TopKHeap heap, long maxNodes, long deadlineNanos, long initQtyRemoved,
+            WaitlistSolveSpec waitlistSpec, boolean[] optIsUnitWitness, long[] relThresholds,
+            long[][] optRelDemands, boolean[] optStrictlyEarlier
         ) {
             this.n = n;
             this.rawProblem = rawProblem;
@@ -498,6 +562,12 @@ public final class JointQuantityScheduler {
             this.maxNodes = maxNodes;
             this.deadlineNanos = deadlineNanos;
             this.quantityRemoved = initQtyRemoved;
+            this.waitlistSpec = waitlistSpec;
+            this.optIsUnitWitness = optIsUnitWitness;
+            this.relThresholds = relThresholds;
+            this.optRelDemands = optRelDemands;
+            this.curRelDemands = relThresholds == null ? null : new long[relThresholds.length];
+            this.optStrictlyEarlier = optStrictlyEarlier;
         }
 
         void search(int depth) {
@@ -516,6 +586,12 @@ public final class JointQuantityScheduler {
                 if (ver.valid()) {
                     heap.offer(new ScheduleWitness(chosenMap, ver.objective()));
                 }
+                return;
+            }
+
+            // Waitlist admissible pruning: release-touch witness + EARLIER / BETTER feasibility (§8.2, §8.4)
+            if (waitlistSpec != null && isWaitlistPrunable()) {
+                boundPrunes++;
                 return;
             }
 
@@ -574,6 +650,13 @@ public final class JointQuantityScheduler {
                 long[] bDem = optBucketDemands[g];
                 for (int k = 0; k < bIds.length; k++) remBal[bIds[k]] -= bDem[k];
 
+                // Apply waitlist witness & improvement counters
+                if (waitlistSpec != null) {
+                    if (optIsUnitWitness[g]) curUnitWitnessHits++;
+                    for (int r = 0; r < curRelDemands.length; r++) curRelDemands[r] += optRelDemands[g][r];
+                    if (optStrictlyEarlier != null && optStrictlyEarlier[g]) curStrictlyEarlierHits++;
+                }
+
                 // Update incremental objective bounds
                 chosenGlobal[bestTask] = g;
                 curSoftPenalty = prevSoft + opt.softPenalty();
@@ -629,6 +712,11 @@ public final class JointQuantityScheduler {
                 curMinStart = prevMinStart;
                 curMaxEnd = prevMaxEnd;
                 chosenGlobal[bestTask] = -1;
+                if (waitlistSpec != null) {
+                    if (optIsUnitWitness[g]) curUnitWitnessHits--;
+                    for (int r = 0; r < curRelDemands.length; r++) curRelDemands[r] -= optRelDemands[g][r];
+                    if (optStrictlyEarlier != null && optStrictlyEarlier[g]) curStrictlyEarlierHits--;
+                }
                 for (int k = 0; k < bIds.length; k++) remBal[bIds[k]] += bDem[k];
 
                 if (truncated) break;
@@ -636,6 +724,79 @@ public final class JointQuantityScheduler {
 
             for (int nxt : outAdj[bestTask]) remInDeg[nxt]++;
             assigned[bestTask] = false;
+        }
+
+        private boolean isWaitlistPrunable() {
+            // 1. Release-touch reachability check: if unit witness already hit, touch is satisfied.
+            boolean touchPossible = curUnitWitnessHits > 0;
+            if (!touchPossible) {
+                for (int j = 0; j < n && !touchPossible; j++) {
+                    if (assigned[j]) continue;
+                    int jBase = taskStart[j];
+                    for (int bit = live[j].nextSetBit(0); bit >= 0; bit = live[j].nextSetBit(bit + 1)) {
+                        if (optIsUnitWitness[jBase + bit]) {
+                            touchPossible = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (!touchPossible && relThresholds.length > 0) {
+                for (int r = 0; r < relThresholds.length; r++) {
+                    long maxReach = curRelDemands[r];
+                    for (int j = 0; j < n; j++) {
+                        if (assigned[j]) continue;
+                        long bestJ = 0L;
+                        int jBase = taskStart[j];
+                        for (int bit = live[j].nextSetBit(0); bit >= 0; bit = live[j].nextSetBit(bit + 1)) {
+                            long d = optRelDemands[jBase + bit][r];
+                            if (d > bestJ) bestJ = d;
+                        }
+                        maxReach += bestJ;
+                    }
+                    if (maxReach >= relThresholds[r]) {
+                        touchPossible = true;
+                        break;
+                    }
+                }
+            }
+            if (!touchPossible) return true;
+
+            // 2. Improvement reachability check (EARLIER / BETTER)
+            ImprovementSpec imp = waitlistSpec.improvement();
+            if (imp == null || imp.mode() == ImprovementMode.NONE) return false;
+            if (imp.mode() == ImprovementMode.EARLIER) {
+                if (curStrictlyEarlierHits > 0) return false;
+                for (int j = 0; j < n; j++) {
+                    if (assigned[j]) continue;
+                    int jBase = taskStart[j];
+                    for (int bit = live[j].nextSetBit(0); bit >= 0; bit = live[j].nextSetBit(bit + 1)) {
+                        if (optStrictlyEarlier[jBase + bit]) return false;
+                    }
+                }
+                return true;
+            }
+            if (imp.mode() == ImprovementMode.BETTER) {
+                int pLb = curSoftPenalty;
+                for (int j = 0; j < n; j++) {
+                    if (assigned[j]) continue;
+                    int minP = Integer.MAX_VALUE;
+                    int jBase = taskStart[j];
+                    for (int bit = live[j].nextSetBit(0); bit >= 0; bit = live[j].nextSetBit(bit + 1)) {
+                        int p = allOpts[jBase + bit].softPenalty();
+                        if (p < minP) minP = p;
+                        if (minP == 0) break;
+                    }
+                    if (minP == Integer.MAX_VALUE) return true;
+                    pLb += minP;
+                }
+                if (pLb > imp.oldSoftPenaltyP0()) return true;
+                if (pLb == imp.oldSoftPenaltyP0()) {
+                    long hLb = Math.max(curMaxEnd, imp.fixedMaxServiceEndUs());
+                    if (hLb > imp.oldMaxServiceEndUsH0()) return true;
+                }
+            }
+            return false;
         }
 
         private boolean isStrictlyWorseThanWorst() {

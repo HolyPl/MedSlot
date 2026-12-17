@@ -18,7 +18,8 @@ import org.springframework.web.bind.annotation.*;
 @ApiResponses({@ApiResponse(responseCode="400",description="字段/预算/格式非法"),
     @ApiResponse(responseCode="401",description="缺少或失效会话"),@ApiResponse(responseCode="403",description="越权或跨租户"),
     @ApiResponse(responseCode="404",description="同租户对象不存在"),
-    @ApiResponse(responseCode="409",description="陈旧版本、未发布/未完整配置、硬依赖不闭合或检查集合变更")})
+    @ApiResponse(responseCode="409",description="陈旧版本、未发布/未完整配置、硬依赖不闭合或检查集合变更"),
+    @ApiResponse(responseCode="503",description="数据库时钟不可判定或服务过载（CLOCK_UNCERTAIN/DB_POOL_EXHAUSTED）")})
 public class ExamOrderController {
     private final IdentityService service;private final ObjectMapper mapper;
     public ExamOrderController(IdentityService service,ObjectMapper mapper){this.service=service;this.mapper=mapper;}

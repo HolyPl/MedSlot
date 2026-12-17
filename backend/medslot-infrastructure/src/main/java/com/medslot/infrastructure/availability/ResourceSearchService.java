@@ -208,7 +208,7 @@ public final class ResourceSearchService {
                 long maxSpan = Duration.ofDays(31).getSeconds();
                 boolean spanExceeded = false;
                 for (var entry : rule.offsets().entrySet()) {
-                    long span = duration + entry.getValue().beforeSeconds() + entry.getValue().afterSeconds();
+                    long span = duration + entry.getValue().beforeSeconds() + entry.getValue().plannedAfterSeconds();
                     if (span > maxSpan) {
                         reasons.add("UNSUPPORTED_INTERVAL_SPAN");
                         addLimitation("UNSUPPORTED_INTERVAL_SPAN", "INTERVAL_SPAN",
@@ -355,7 +355,7 @@ public final class ResourceSearchService {
             var requirements = new ArrayList<OffsetAvailability.Requirement>();
             requirements.add(new OffsetAvailability.Requirement("PATIENT",
                 Duration.ofSeconds(-(long) patientOffset.beforeSeconds()),
-                Duration.ofSeconds((long) rule.durationSeconds() + patientOffset.afterSeconds()),
+                Duration.ofSeconds((long) rule.durationSeconds() + patientOffset.plannedAfterSeconds()),
                 List.of(new TimeInterval(request.windowStart(), request.windowEnd()))));
             var selectedKeys = new ArrayList<ResourceKey>();
             for (var unit : units) {
@@ -372,7 +372,7 @@ public final class ResourceSearchService {
                 requirements.add(new OffsetAvailability.Requirement(
                     kind.name() + ":" + unit.resourceId(),
                     Duration.ofSeconds(-(long) offset.beforeSeconds()),
-                    Duration.ofSeconds((long) rule.durationSeconds() + offset.afterSeconds()),
+                    Duration.ofSeconds((long) rule.durationSeconds() + offset.plannedAfterSeconds()),
                     freeWindows));
             }
             List<OffsetAvailability.StartRange> starts;

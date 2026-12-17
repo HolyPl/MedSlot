@@ -148,11 +148,11 @@ public final class AvailabilitySnapshotReader {
             if (rule.problems().isEmpty() && rule.durationSeconds() != null) {
                 long maxSpan = Duration.ofDays(31).getSeconds();
                 boolean spanSupported = rule.offsets().values().stream().allMatch(o ->
-                    (long) rule.durationSeconds() + o.beforeSeconds() + o.afterSeconds() <= maxSpan);
+                    (long) rule.durationSeconds() + o.beforeSeconds() + o.plannedAfterSeconds() <= maxSpan);
                 if (spanSupported) {
                     for (var offset : rule.offsets().values()) {
                         maxBefore = Math.max(maxBefore, offset.beforeSeconds());
-                        maxAfter = Math.max(maxAfter, offset.afterSeconds());
+                        maxAfter = Math.max(maxAfter, offset.plannedAfterSeconds());
                     }
                 }
             }
@@ -370,7 +370,7 @@ public final class AvailabilitySnapshotReader {
         if (System.nanoTime() > ctx.deadlineNanos()) throw new IdentityService.SnapshotDeadlineExceeded();
     }
 
-    private FrozenRule parseRule(RuleBinding binding, ObjectMapper mapper) {
+    public FrozenRule parseRule(RuleBinding binding, ObjectMapper mapper) {
         var problems = new ArrayList<ConfigProblem>();
         Integer duration = null, roomQuantity = null;
         var equipmentNeeds = new ArrayList<EquipmentNeedDef>();
@@ -426,8 +426,10 @@ public final class AvailabilitySnapshotReader {
             OccupationResourceKind kind;
             try { kind = OccupationResourceKind.valueOf(n.path("resource_kind").asText()); } catch (IllegalArgumentException e) { kind = null; }
             Integer before = intOrNull(n.path("before_seconds")), after = intOrNull(n.path("after_seconds"));
-            if (kind == null || before == null || after == null || before < 0 || after < 0
-                || offsets.put(kind, new FrozenOffset(before, after)) != null) {
+            Integer buf = n.has("buffer_seconds") && !n.path("buffer_seconds").isNull()
+                ? intOrNull(n.path("buffer_seconds")) : 0;
+            if (kind == null || before == null || after == null || buf == null || before < 0 || after < 0 || buf < 0
+                || offsets.put(kind, new FrozenOffset(before, after, buf)) != null) {
                 problems.add(new ConfigProblem("MISSING_FROZEN_FIELD", "FROZEN_RULE", "itemId=" + binding.itemId() + "; malformed offsets"));
             }
         }

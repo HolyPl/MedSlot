@@ -393,8 +393,11 @@ public final class InternalBookingHoldService {
             Integer activePatientHolds = jdbc.queryForObject(
                 "SELECT count(*) FROM booking_hold WHERE tenant_id=? AND patient_id=? AND state='HELD'",
                 Integer.class, tenantId, self.patientId());
-            if (activePatientHolds != null && activePatientHolds >= policy.maxActiveHoldsPerPatient()) {
-                throw new HoldException(ErrorCode.LIMIT_EXCEEDED, "patient active hold limit reached");
+            int activeChangeOffers = WaitlistDeltaSupport.countActiveChangeOffersForPatient(jdbc, tenantId, self.patientId());
+            int totalActiveRes = (activePatientHolds == null ? 0 : activePatientHolds) + activeChangeOffers;
+            if (totalActiveRes >= policy.maxActiveHoldsPerPatient()) {
+                throw new HoldException(ErrorCode.LIMIT_EXCEEDED,
+                    "patient active hold/offer limit reached (" + totalActiveRes + "/" + policy.maxActiveHoldsPerPatient() + ")");
             }
 
             // 5. Resolve and lock each item in deterministic itemId text order.

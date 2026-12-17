@@ -41,7 +41,9 @@ public class WaitlistController {
     private static final CacheControl NO_STORE = CacheControl.noStore();
 
     private static final Set<String> CREATE_ENTRY_FIELDS = Set.of(
-        "orderId", "orderRevision", "mode", "itemConditions", "noticeSeconds", "allowSubstitution");
+        "orderId", "orderRevision", "mode", "itemConditions", "noticeSeconds", "allowSubstitution",
+        "appointmentId", "expectedAppointmentVersion", "targetItemIds", "improvementMode",
+        "preferredWindows", "preferredEquipmentIds", "preferredStaffIds");
     private static final Set<String> ITEM_COND_FIELDS = Set.of(
         "itemId", "earliestDate", "latestDate", "allowedWindows", "requiredEquipmentIds", "requiredStaffIds");
     private static final Set<String> WINDOW_FIELDS = Set.of("start", "end");
@@ -56,8 +58,8 @@ public class WaitlistController {
 
     @PostMapping("/entries")
     @Operation(
-        summary = "患者本人登记新单候补",
-        description = "仅PATIENT本人。必须携带UUID格式Idempotency-Key请求头。D-M05-01仅支持无原预约的NEW模式（整单登记），显式拒绝CHANGE模式（409）及自报patientId/priority/balance字段（400）。登记仅授权系统在绑定条件内限时预占，绝不自动确认预约。",
+        summary = "患者本人登记新单或改约候补",
+        description = "仅PATIENT本人。必须携带UUID格式Idempotency-Key请求头。支持无原预约NEW模式（整单）及已有预约CHANGE模式（指定可动任务子集与EARLIER/BETTER严格改善），显式拒绝自报patientId/priority/balance字段（400）。登记仅授权系统在绑定条件内限时预占，绝不自动确认预约。",
         parameters = @Parameter(name = "Idempotency-Key", in = ParameterIn.HEADER, required = true,
             schema = @Schema(type = "string", format = "uuid"), description = "UUID幂等键"),
         requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(required = true,
@@ -272,9 +274,51 @@ public class WaitlistController {
         body.fieldNames().forEachRemaining(f -> {
             if (!CREATE_ENTRY_FIELDS.contains(f)) throw new IllegalArgumentException("unknown or forbidden field: " + f);
         });
-        UUID orderId = reqUuid(body, "orderId");
-        long orderRev = reqPositiveLong(body, "orderRevision");
         String mode = body.has("mode") && !body.get("mode").isNull() ? reqText(body, "mode") : "NEW";
+        UUID orderId = (body.has("orderId") && !body.get("orderId").isNull()) ? reqUuid(body, "orderId") : null;
+        long orderRev = (body.has("orderRevision") && !body.get("orderRevision").isNull()) ? reqPositiveLong(body, "orderRevision") : 0L;
+        if (!"CHANGE".equalsIgnoreCase(mode) && (orderId == null || orderRev < 1)) {
+            throw new IllegalArgumentException("orderId and positive orderRevision required for NEW mode");
+        }
+        UUID appointmentId = (body.has("appointmentId") && !body.get("appointmentId").isNull()) ? reqUuid(body, "appointmentId") : null;
+        Long expectedApptVer = (body.has("expectedAppointmentVersion") && !body.get("expectedAppointmentVersion").isNull())
+            ? reqPositiveLong(body, "expectedAppointmentVersion") : null;
+        List<UUID> targetItemIds = null;
+        if (body.has("targetItemIds") && !body.get("targetItemIds").isNull()) {
+            JsonNode tArr = body.get("targetItemIds");
+            if (!tArr.isArray() || tArr.isEmpty() || tArr.size() > 50) throw new IllegalArgumentException("invalid targetItemIds");
+            targetItemIds = new ArrayList<>(tArr.size());
+            for (JsonNode n : tArr) {
+                if (!n.isTextual()) throw new IllegalArgumentException("targetItemIds element must be UUID string");
+                targetItemIds.add(UUID.fromString(n.asText()));
+            }
+        }
+        String improvementMode = (body.has("improvementMode") && !body.get("improvementMode").isNull())
+            ? reqText(body, "improvementMode") : null;
+
+        var prefWindows = new LinkedHashMap<UUID, List<TimeInterval>>();
+        if (body.has("preferredWindows") && !body.get("preferredWindows").isNull()) {
+            JsonNode pwObj = body.get("preferredWindows");
+            if (!pwObj.isObject()) throw new IllegalArgumentException("preferredWindows must be object");
+            var fields = pwObj.fields();
+            while (fields.hasNext()) {
+                var f = fields.next();
+                UUID iid = UUID.fromString(f.getKey());
+                JsonNode arr = f.getValue();
+                if (!arr.isArray() || arr.size() > 50) throw new IllegalArgumentException("invalid preferredWindows array");
+                var wins = new ArrayList<TimeInterval>(arr.size());
+                for (JsonNode wn : arr) {
+                    if (!wn.isObject()) throw new IllegalArgumentException("window must be object");
+                    wn.fieldNames().forEachRemaining(wf -> {
+                        if (!WINDOW_FIELDS.contains(wf)) throw new IllegalArgumentException("unknown window field: " + wf);
+                    });
+                    wins.add(new TimeInterval(Instant.parse(reqText(wn, "start")), Instant.parse(reqText(wn, "end"))));
+                }
+                if (!wins.isEmpty()) prefWindows.put(iid, wins);
+            }
+        }
+        var prefEquip = parseUuidMapOfSets(body, "preferredEquipmentIds");
+        var prefStaff = parseUuidMapOfSets(body, "preferredStaffIds");
         int noticeSeconds = 0;
         if (body.has("noticeSeconds") && !body.get("noticeSeconds").isNull()) {
             if (!body.get("noticeSeconds").isIntegralNumber()) throw new IllegalArgumentException("noticeSeconds must be integer");
@@ -314,7 +358,29 @@ public class WaitlistController {
             Set<UUID> reqSt = parseOptionalUuidSet(cn, "requiredStaffIds");
             conds.add(new ItemCondition(itemId, earliest, latest, wins, reqEq, reqSt));
         }
-        return new CreateEntryCommand(orderId, orderRev, mode, conds, noticeSeconds, allowSub, idemKey);
+        return new CreateEntryCommand(orderId, orderRev, mode, conds, noticeSeconds, allowSub, idemKey,
+            appointmentId, expectedApptVer, targetItemIds, improvementMode, prefWindows, prefEquip, prefStaff);
+    }
+
+    private static Map<UUID, Set<UUID>> parseUuidMapOfSets(JsonNode parent, String field) {
+        if (!parent.has(field) || parent.get(field).isNull()) return Map.of();
+        JsonNode obj = parent.get(field);
+        if (!obj.isObject()) throw new IllegalArgumentException(field + " must be object");
+        var out = new LinkedHashMap<UUID, Set<UUID>>();
+        var it = obj.fields();
+        while (it.hasNext()) {
+            var f = it.next();
+            UUID k = UUID.fromString(f.getKey());
+            JsonNode arr = f.getValue();
+            if (!arr.isArray() || arr.size() > 50) throw new IllegalArgumentException("invalid " + field + " array");
+            var set = new LinkedHashSet<UUID>();
+            for (JsonNode u : arr) {
+                if (!u.isTextual()) throw new IllegalArgumentException(field + " element must be UUID string");
+                set.add(UUID.fromString(u.asText()));
+            }
+            if (!set.isEmpty()) out.put(k, set);
+        }
+        return out;
     }
 
     private static AcceptOfferCommand parseAccept(JsonNode body, UUID idemKey) {
@@ -395,11 +461,16 @@ public class WaitlistController {
         List<Map<String, String>> allowedWindows,
         List<UUID> requiredEquipmentIds, List<UUID> requiredStaffIds) {}
 
-    @Schema(name = "WaitlistCreateEntryDoc", description = "患者本人新单候补登记请求体（仅NEW模式）")
+    @Schema(name = "WaitlistCreateEntryDoc", description = "患者本人新单或已有预约候补登记请求体（NEW / CHANGE）")
     public record WaitlistCreateEntryDoc(
         UUID orderId, long orderRevision, String mode,
         List<WaitlistItemConditionDoc> itemConditions,
-        int noticeSeconds, boolean allowSubstitution) {}
+        int noticeSeconds, boolean allowSubstitution,
+        UUID appointmentId, Long expectedAppointmentVersion, List<UUID> targetItemIds,
+        String improvementMode,
+        Map<String, List<Map<String, String>>> preferredWindows,
+        Map<String, List<UUID>> preferredEquipmentIds,
+        Map<String, List<UUID>> preferredStaffIds) {}
 
     @Schema(name = "WaitlistAcceptOfferDoc", description = "患者本人接受限时候补邀请请求体")
     public record WaitlistAcceptOfferDoc(long expectedVersion, String planDigest) {}

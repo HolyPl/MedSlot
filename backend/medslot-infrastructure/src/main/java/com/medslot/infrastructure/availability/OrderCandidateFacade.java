@@ -5,8 +5,11 @@ import com.medslot.domain.availability.TimeInterval;
 import com.medslot.domain.availability.UnitDayPlanCodec;
 import com.medslot.domain.availability.UnitDayPlanCodec.DecodedSlice;
 import com.medslot.domain.scheduling.*;
+import com.medslot.domain.scheduling.AppointmentChangeDiff.BucketKey;
 import com.medslot.domain.scheduling.FiniteOrderModel.*;
 import com.medslot.domain.scheduling.TieredOrderScheduler.*;
+import com.medslot.domain.waitlist.WaitlistMatching;
+import com.medslot.domain.waitlist.WaitlistMatching.ReleaseOpportunity;
 import com.medslot.infrastructure.availability.AvailabilityFacts.*;
 import com.medslot.infrastructure.availability.AvailabilitySnapshot.*;
 import com.medslot.infrastructure.availability.InternalAvailabilityEvaluator.*;
@@ -396,14 +399,35 @@ public final class OrderCandidateFacade {
     }
 
     /**
-     * D-M05-01 §4.3: Solves a NEW waitlist order on behalf of a registered PATIENT principal (no HTTP session required),
-     * enforcing net-release touch witness BEFORE ranking (never takes ordinary Top-1 and filters afterward!).
+     * Native waitlist solver context (§8.2, §8.4) passing exact release opportunity R, movable old allocations O/o,
+     * and optional absolute-time improvement baseline directly into finite-domain construction and Java/CP-SAT models.
+     */
+    public record WaitlistImprovementInput(
+        ImprovementMode mode,
+        Map<UUID, Instant> oldStartByItem,
+        int oldSoftPenaltyP0,
+        Instant oldMaxServiceEndH0,
+        long oldPatientGapUsW0,
+        Instant fixedMaxServiceEnd,
+        List<TimeInterval> fixedPatientSpans
+    ) {}
+
+    public record WaitlistSolveContext(
+        ReleaseOpportunity release,
+        Map<UUID, List<TimeInterval>> oldMovableUnitSpans,
+        Map<BucketKey, Long> oldMovableQuantities,
+        WaitlistImprovementInput improvement
+    ) {}
+
+    /**
+     * D-M05-02 §8.2: Solves a NEW waitlist order on behalf of a registered PATIENT principal (no HTTP session required),
+     * injecting exact microsecond witness seeds and native WaitlistSolveSpec directly into Java DFS & Linux CP-SAT.
      */
     public static SolveFacadeResult solveOrderForWaitlistPrincipal(
         IdentityService identity, UUID tenantId, UUID principalId, UUID patientId,
         UUID orderId, long expectedRevision, Instant windowStart, Instant windowEnd,
         PatientConstraintInput constraints,
-        com.medslot.domain.waitlist.WaitlistMatching.ReleaseOpportunity release,
+        ReleaseOpportunity release,
         long totalBudgetMs, RoutingMode routingMode, CpSatDelegate cpSat
     ) {
         long t0 = System.nanoTime();
@@ -441,103 +465,64 @@ public final class OrderCandidateFacade {
             return new WaitlistSnapshotPair(req, cfg, af);
         });
 
-        // 1. Try general solve with topK=5 first; if any verified plan touches R, keep all touching plans.
-        var expandedConstraints = new PatientConstraintInput(
-            constraints.perItemAllowedWindows(), constraints.requiredStaffIds(), constraints.requiredEquipmentIds(),
-            constraints.preferredStaffIds(), constraints.preferredEquipmentIds(), constraints.preferredWindows(),
-            constraints.latestServiceEnd(), constraints.sameDayRequired(), constraints.allowCrossDay(),
-            constraints.institutionZone(), Math.max(5, constraints.topK()), constraints.allowedSubstitutions());
-        SolveFacadeResult baseRes = evaluateAndSolve(tenantId, initial.searchReq(), initial.cfg(), initial.facts(),
-            ProjectionStats.C_PATH, expandedConstraints, budgets, t0, deadlineNanos, routingMode, cpSat, null);
-
-        var witnessedPlans = new ArrayList<VerifiedCandidate>();
-        var seenKeys = new HashSet<String>();
-        for (var vc : baseRes.verifiedCandidates()) {
-            if (candidateTouchesRelease(vc, baseRes.snapshot(), release) && seenKeys.add(vc.canonicalKey())) {
-                witnessedPlans.add(vc);
-            }
-        }
-
-        // 2. If base Top-K did NOT already find a release-touching plan, run per-item release-witnessed window branches
-        //    (restricting witness item i to R's released intervals while keeping all other items' full domains!).
-        if (witnessedPlans.isEmpty() && !release.unitSpans().isEmpty() && System.nanoTime() < deadlineNanos) {
-            var allReleasedSpans = new ArrayList<TimeInterval>();
-            for (var list : release.unitSpans().values()) allReleasedSpans.addAll(list);
-            List<TimeInterval> mergedRel = com.medslot.domain.scheduling.AppointmentChangeDiff.sortAndMerge(allReleasedSpans);
-            if (!mergedRel.isEmpty()) {
-                for (var binding : initial.cfg().bindings()) {
-                    if (System.nanoTime() >= deadlineNanos) break;
-                    UUID itemId = binding.itemId();
-                    var branchAllowed = new LinkedHashMap<UUID, List<TimeInterval>>(expandedConstraints.perItemAllowedWindows());
-                    List<TimeInterval> curAllowed = branchAllowed.getOrDefault(itemId, List.of(new TimeInterval(windowStart, windowEnd)));
-                    var witnessWin = new ArrayList<TimeInterval>();
-                    for (var rel : mergedRel) {
-                        Instant lo = rel.start().minusSeconds(3600);
-                        Instant hi = rel.end().plusSeconds(3600);
-                        for (var a : curAllowed) {
-                            Instant s = a.start().isAfter(lo) ? a.start() : lo;
-                            Instant e = a.end().isBefore(hi) ? a.end() : hi;
-                            if (s.isBefore(e)) witnessWin.add(new TimeInterval(s, e));
-                        }
-                    }
-                    if (witnessWin.isEmpty()) continue;
-                    branchAllowed.put(itemId, com.medslot.domain.scheduling.AppointmentChangeDiff.sortAndMerge(witnessWin));
-                    var branchConstraints = new PatientConstraintInput(
-                        branchAllowed, expandedConstraints.requiredStaffIds(), expandedConstraints.requiredEquipmentIds(),
-                        expandedConstraints.preferredStaffIds(), expandedConstraints.preferredEquipmentIds(),
-                        expandedConstraints.preferredWindows(), expandedConstraints.latestServiceEnd(),
-                        expandedConstraints.sameDayRequired(), expandedConstraints.allowCrossDay(),
-                        expandedConstraints.institutionZone(), 5, expandedConstraints.allowedSubstitutions());
-                    SolveFacadeResult branchRes = evaluateAndSolve(tenantId, initial.searchReq(), initial.cfg(), initial.facts(),
-                        ProjectionStats.C_PATH, branchConstraints, budgets, t0, deadlineNanos, routingMode, cpSat, null);
-                    for (var vc : branchRes.verifiedCandidates()) {
-                        if (candidateTouchesRelease(vc, branchRes.snapshot(), release) && seenKeys.add(vc.canonicalKey())) {
-                            witnessedPlans.add(vc);
-                        }
-                    }
-                    if (!witnessedPlans.isEmpty()) {
-                        baseRes = branchRes;
-                        break;
-                    }
-                }
-            }
-        }
-
-        return new SolveFacadeResult(
-            baseRes.tenantId(), baseRes.orderId(), baseRes.orderRevision(), baseRes.patientId(),
-            baseRes.asOf(), baseRes.windowStart(), baseRes.windowEnd(),
-            baseRes.constraintDigest(), baseRes.snapshotDigest(), baseRes.domainId(),
-            baseRes.samplingRound(), baseRes.domainTruncated(), baseRes.projectionStats(),
-            baseRes.tiered(), List.copyOf(witnessedPlans), baseRes.bindings(),
-            baseRes.snapshot(), baseRes.facts(), baseRes.completenessError());
+        var wlCtx = new WaitlistSolveContext(release, Map.of(), Map.of(), null);
+        return evaluateAndSolve(tenantId, initial.searchReq(), initial.cfg(), initial.facts(),
+            ProjectionStats.C_PATH, constraints, budgets, t0, deadlineNanos, routingMode, cpSat, null, wlCtx);
     }
 
-    private static boolean candidateTouchesRelease(
-        VerifiedCandidate vc, Snapshot cfg,
-        com.medslot.domain.waitlist.WaitlistMatching.ReleaseOpportunity release
+    /**
+     * D-M05-02 §6.1 & §8.2-8.4: Solves an existing-appointment CHANGE waitlist entry on behalf of its registered
+     * PATIENT principal, excluding ONLY target movable old plan allocations (never actual_usage or fixed tasks),
+     * and enforcing native net-release touch witness + EARLIER / BETTER strict improvement in Java & CP-SAT.
+     */
+    public static SolveFacadeResult solveChangeOrderForWaitlistPrincipal(
+        IdentityService identity, UUID tenantId, UUID principalId, UUID patientId,
+        UUID orderId, long expectedRevision, UUID sourceHoldId, Set<UUID> movableItemIds,
+        Instant windowStart, Instant windowEnd, PatientConstraintInput constraints,
+        WaitlistSolveContext waitlistCtx,
+        long totalBudgetMs, RoutingMode routingMode, CpSatDelegate cpSat
     ) {
-        var unitSpans = new LinkedHashMap<UUID, List<TimeInterval>>();
-        var qtys = new LinkedHashMap<com.medslot.domain.scheduling.AppointmentChangeDiff.BucketKey, Long>();
-        for (var e : vc.bindingsByItem().entrySet()) {
-            ChoiceBinding b = e.getValue();
-            for (var ui : b.unitIntervals().entrySet()) {
-                unitSpans.computeIfAbsent(ui.getKey(), k -> new ArrayList<>())
-                    .add(new TimeInterval(ui.getValue()[0], ui.getValue()[1]));
-            }
-            var ch = vc.witness().chosenByTask().get(e.getKey().toString());
-            if (ch != null) {
-                for (var q : ch.quantityDemands().entrySet()) {
-                    String k = q.getKey();
-                    int colon = k.indexOf(':');
-                    if (colon > 0) {
-                        qtys.merge(new com.medslot.domain.scheduling.AppointmentChangeDiff.BucketKey(
-                            k.substring(0, colon), UUID.fromString(k.substring(colon + 1))),
-                            q.getValue(), Math::addExact);
-                    }
-                }
-            }
+        long t0 = System.nanoTime();
+        long deadlineNanos = t0 + Math.multiplyExact(Math.max(0L, totalBudgetMs), 1_000_000L);
+        Objects.requireNonNull(constraints, "constraints");
+        Objects.requireNonNull(waitlistCtx, "waitlistCtx");
+        if (sourceHoldId == null || movableItemIds == null || movableItemIds.isEmpty()) {
+            throw new IllegalArgumentException("invalid CHANGE waitlist solve parameters");
         }
-        return com.medslot.domain.waitlist.WaitlistMatching.touchesReleaseNew(unitSpans, qtys, release);
+        var budgets = SearchBudgets.defaults();
+        var reader = new AvailabilitySnapshotReader(new com.fasterxml.jackson.databind.ObjectMapper());
+
+        record WaitlistSnapshotPair(ResourceSearchRequest.Request searchReq, Snapshot cfg, AuthorityFacts facts) {}
+        WaitlistSnapshotPair initial = identity.withAuthorizedWaitlistPrincipalSnapshot(tenantId, principalId, patientId, orderId, ctx -> {
+            Long currentRev = ctx.jdbc().queryForObject(
+                "SELECT max(revision) FROM exam_order_revision WHERE tenant_id = ? AND order_id = ?",
+                Long.class, tenantId, orderId);
+            if (currentRev == null) throw new IdentityService.NotFound();
+            if (currentRev != expectedRevision) throw new IdentityService.Conflict();
+
+            List<ResourceSearchRequest.Item> items = ctx.jdbc().query("""
+                SELECT b.item_id, b.rule_ref, s.digest
+                FROM exam_order_rule_binding b
+                JOIN exam_rule_snapshot s ON s.tenant_id = b.tenant_id AND s.id = b.rule_ref
+                WHERE b.tenant_id = ? AND b.order_id = ? AND b.revision = ?
+                ORDER BY b.item_id
+                """, (rs, n) -> new ResourceSearchRequest.Item(
+                rs.getObject(1, UUID.class),
+                rs.getObject(2, UUID.class),
+                rs.getString(3),
+                null, null), tenantId, orderId, expectedRevision);
+            if (items.isEmpty()) throw new IdentityService.Conflict();
+
+            var req = new ResourceSearchRequest.Request(orderId, expectedRevision, items,
+                windowStart, windowEnd, constraints.allowedSubstitutions());
+            Snapshot cfg = reader.read(ctx, req, budgets);
+            AuthorityFacts af = AuthorityFactsReader.readInSameSnapshotExcludingTargetTasks(
+                ctx, cfg, windowStart, windowEnd, sourceHoldId, movableItemIds);
+            return new WaitlistSnapshotPair(req, cfg, af);
+        });
+
+        return evaluateAndSolve(tenantId, initial.searchReq(), initial.cfg(), initial.facts(),
+            ProjectionStats.C_PATH, constraints, budgets, t0, deadlineNanos, routingMode, cpSat, movableItemIds, waitlistCtx);
     }
 
     /**
@@ -550,6 +535,16 @@ public final class OrderCandidateFacade {
         IdentityService identity, Actor patientActor, UUID tenantId, UUID orderId, long expectedRevision,
         UUID holdId, Set<UUID> movableItemIds, Instant windowStart, Instant windowEnd,
         PatientConstraintInput constraints, long totalBudgetMs, RoutingMode routingMode, CpSatDelegate cpSat
+    ) {
+        return solveRescheduleAsPatientExcludingOwnOffer(identity, patientActor, tenantId, orderId, expectedRevision,
+            holdId, movableItemIds, null, windowStart, windowEnd, constraints, totalBudgetMs, routingMode, cpSat);
+    }
+
+    public static SolveFacadeResult solveRescheduleAsPatientExcludingOwnOffer(
+        IdentityService identity, Actor patientActor, UUID tenantId, UUID orderId, long expectedRevision,
+        UUID holdId, Set<UUID> movableItemIds, UUID revocableOwnDeltaOfferId,
+        Instant windowStart, Instant windowEnd, PatientConstraintInput constraints,
+        long totalBudgetMs, RoutingMode routingMode, CpSatDelegate cpSat
     ) {
         long t0 = System.nanoTime();
         long deadlineNanos = t0 + Math.multiplyExact(Math.max(0L, totalBudgetMs), 1_000_000L);
@@ -579,13 +574,13 @@ public final class OrderCandidateFacade {
             var req = new ResourceSearchRequest.Request(orderId, expectedRevision, items,
                 windowStart, windowEnd, constraints.allowedSubstitutions());
             Snapshot cfg = reader.read(ctx, req, budgets);
-            AuthorityFacts af = AuthorityFactsReader.readInSameSnapshotExcludingTargetTasks(
-                ctx, cfg, windowStart, windowEnd, holdId, movableItemIds);
+            AuthorityFacts af = AuthorityFactsReader.readInSameSnapshotExcludingTargetTasksAndDelta(
+                ctx, cfg, windowStart, windowEnd, holdId, movableItemIds, revocableOwnDeltaOfferId);
             return new PatientSnapshotPair(req, cfg, af);
         });
 
         return evaluateAndSolve(tenantId, initial.searchReq(), initial.cfg(), initial.facts(),
-            ProjectionStats.C_PATH, constraints, budgets, t0, deadlineNanos, routingMode, cpSat, movableItemIds);
+            ProjectionStats.C_PATH, constraints, budgets, t0, deadlineNanos, routingMode, cpSat, movableItemIds, null);
     }
 
     public static SolveFacadeResult solveOrder(
@@ -633,6 +628,16 @@ public final class OrderCandidateFacade {
         ProjectionStats projStats, PatientConstraintInput constraints, SearchBudgets budgets,
         long t0, long deadlineNanos, RoutingMode routingMode, CpSatDelegate cpSat, Set<UUID> movableItemIds
     ) {
+        return evaluateAndSolve(tenantId, searchReq, cfg, facts, projStats, constraints, budgets,
+            t0, deadlineNanos, routingMode, cpSat, movableItemIds, null);
+    }
+
+    private static SolveFacadeResult evaluateAndSolve(
+        UUID tenantId, ResourceSearchRequest.Request searchReq, Snapshot cfg, AuthorityFacts facts,
+        ProjectionStats projStats, PatientConstraintInput constraints, SearchBudgets budgets,
+        long t0, long deadlineNanos, RoutingMode routingMode, CpSatDelegate cpSat,
+        Set<UUID> movableItemIds, WaitlistSolveContext waitlistCtx
+    ) {
         UUID orderId = searchReq.orderId();
         Instant windowStart = searchReq.windowStart();
         Instant windowEnd = searchReq.windowEnd();
@@ -668,7 +673,7 @@ public final class OrderCandidateFacade {
         for (int rIdx = 0; rIdx < caps.length; rIdx++) {
             usedRound = rIdx + 1;
             BuiltDomain built = buildFiniteDomain(cfg, facts, eval, windowStart, windowEnd, constraints,
-                institutionZone, constraintDigest, snapDigest, usedRound, caps[rIdx], movableItemIds);
+                institutionZone, constraintDigest, snapDigest, usedRound, caps[rIdx], movableItemIds, waitlistCtx);
             lastBuilt = built;
 
             if (System.nanoTime() >= deadlineNanos) {
@@ -815,7 +820,7 @@ public final class OrderCandidateFacade {
         Snapshot cfg, AuthorityFacts facts, EvaluationResult eval,
         Instant windowStart, Instant windowEnd, PatientConstraintInput constraints,
         ZoneId institutionZone, String constraintDigest, String snapDigest, int samplingRound, int perItemCap,
-        Set<UUID> movableItemIds
+        Set<UUID> movableItemIds, WaitlistSolveContext waitlistCtx
     ) {
         Instant origin = windowStart;
         var balances = new LinkedHashMap<String, Long>();
@@ -966,7 +971,7 @@ public final class OrderCandidateFacade {
             for (TimeInterval pb : patientBusyIntervals) {
                 // Exact continuation points right after or right before an existing patient block!
                 priorityPoints.add(pb.end().plusSeconds(pOff.beforeSeconds()));
-                priorityPoints.add(pb.start().minusSeconds(durSec + pOff.afterSeconds()));
+                priorityPoints.add(pb.start().minusSeconds(durSec + pOff.plannedAfterSeconds()));
             }
             for (OrderDependencyEdge dep : cfg.orderDependencies()) {
                 if (dep.itemId().equals(itemId)) {
@@ -984,6 +989,41 @@ public final class OrderCandidateFacade {
             Instant itemMaxBound = latestByItem.get(itemId);
             for (CandidateWork cw : works) {
                 var pts = new LinkedHashSet<Instant>();
+                // §8.2: Inject exact microsecond witness start seeds (l - beta + 1us, r - alpha - 1us) FIRST for waitlist!
+                if (waitlistCtx != null && !waitlistCtx.release().unitSpans().isEmpty()) {
+                    var witnessPts = new LinkedHashSet<Instant>();
+                    for (ResourceSearchUnit u : cw.cand().units()) {
+                        List<TimeInterval> relSpans = waitlistCtx.release().unitSpans().get(u.unitId());
+                        if (relSpans == null || relSpans.isEmpty()) continue;
+                        List<TimeInterval> oldSpans = waitlistCtx.oldMovableUnitSpans() == null ? List.of()
+                            : AppointmentChangeDiff.sortAndMerge(waitlistCtx.oldMovableUnitSpans().getOrDefault(u.unitId(), List.of()));
+                        List<TimeInterval> relMinusOld = AppointmentChangeDiff.subtract(relSpans, oldSpans);
+                        var ok = OccupationResourceKind.valueOf(u.resourceKind());
+                        var off = cw.rule().offsets().get(ok);
+                        long alphaUs = -off.beforeSeconds() * 1_000_000L;
+                        long betaUs = (durSec + off.plannedAfterSeconds()) * 1_000_000L;
+                        for (TimeInterval seg : relMinusOld) {
+                            var ww = WaitlistMatching.witnessStartWindow(seg, alphaUs, betaUs);
+                            if (ww.isEmpty()) continue;
+                            for (TimeInterval iv : cw.hardDomains()) {
+                                Instant ce = iv.start();
+                                Instant cl = iv.end().minusNanos(1000L);
+                                if (itemMinBound != null && cl.isBefore(itemMinBound)) continue;
+                                if (itemMaxBound != null && ce.isAfter(itemMaxBound)) continue;
+                                if (itemMinBound != null && itemMinBound.isAfter(ce)) ce = itemMinBound;
+                                if (itemMaxBound != null && itemMaxBound.isBefore(cl)) cl = itemMaxBound;
+                                if (ce.isAfter(cl)) continue;
+                                Instant wLo = ww.get().start().isAfter(ce) ? ww.get().start() : ce;
+                                Instant wHi = ww.get().end().minusNanos(1000L).isBefore(cl) ? ww.get().end().minusNanos(1000L) : cl;
+                                if (!wLo.isAfter(wHi)) {
+                                    witnessPts.add(wLo);
+                                    witnessPts.add(wHi);
+                                }
+                            }
+                        }
+                    }
+                    pts.addAll(witnessPts);
+                }
                 for (TimeInterval iv : cw.hardDomains()) {
                     Instant e = iv.start();
                     Instant l = iv.end().minusNanos(1000L);
@@ -1032,7 +1072,7 @@ public final class OrderCandidateFacade {
                     if (constraints.sameDayRequired() && !instStartDay.equals(instEndDay)) continue;
 
                     Instant pStart = sStart.minusSeconds(pOff.beforeSeconds());
-                    Instant pEnd = sEnd.plusSeconds(pOff.afterSeconds());
+                    Instant pEnd = sEnd.plusSeconds(pOff.plannedAfterSeconds());
                     ZoneId policyZone = (rule.policy() != null && rule.policy().zoneId() != null)
                         ? ZoneId.of(rule.policy().zoneId()) : institutionZone;
                     LocalDate policyDay = sStart.atZone(policyZone).toLocalDate();
@@ -1051,7 +1091,7 @@ public final class OrderCandidateFacade {
                         OccupationResourceKind ok = OccupationResourceKind.valueOf(u.resourceKind());
                         var off = rule.offsets().get(ok);
                         Instant uStart = sStart.minusSeconds(off.beforeSeconds());
-                        Instant uEnd = sEnd.plusSeconds(off.afterSeconds());
+                        Instant uEnd = sEnd.plusSeconds(off.plannedAfterSeconds());
                         unitSpans.put(u.unitId().toString(), new IntervalMicros(relUs(origin, uStart), relUs(origin, uEnd)));
                         unitIntervals.put(u.unitId(), new Instant[]{uStart, uEnd});
 
@@ -1113,8 +1153,66 @@ public final class OrderCandidateFacade {
             .toList();
 
         String domainId = computeDomainId(snapDigest, constraintDigest, samplingRound, tasks, bindings);
+        WaitlistSolveSpec wlSpec = null;
+        if (waitlistCtx != null) {
+            var witnessChoiceIds = new LinkedHashSet<String>();
+            for (var be : bindings.entrySet()) {
+                String cid = be.getKey();
+                ChoiceBinding b = be.getValue();
+                boolean hitsUnit = false;
+                for (var ue : b.unitIntervals().entrySet()) {
+                    List<TimeInterval> relSpans = waitlistCtx.release().unitSpans().get(ue.getKey());
+                    if (relSpans == null || relSpans.isEmpty()) continue;
+                    List<TimeInterval> oldSpans = waitlistCtx.oldMovableUnitSpans() == null ? List.of()
+                        : AppointmentChangeDiff.sortAndMerge(waitlistCtx.oldMovableUnitSpans().getOrDefault(ue.getKey(), List.of()));
+                    List<TimeInterval> added = AppointmentChangeDiff.subtract(
+                        List.of(new TimeInterval(ue.getValue()[0], ue.getValue()[1])), oldSpans);
+                    if (!AppointmentChangeDiff.intersect(added, relSpans).isEmpty()) {
+                        hitsUnit = true;
+                        break;
+                    }
+                }
+                if (hitsUnit) witnessChoiceIds.add(cid);
+            }
+            var relThresholds = new LinkedHashMap<String, Long>();
+            for (var qe : waitlistCtx.release().quantities().entrySet()) {
+                if (qe.getValue() <= 0L) continue;
+                String prefix = "STOCK".equals(qe.getKey().kind()) ? "S/" : "Q/";
+                long oldQty = waitlistCtx.oldMovableQuantities() == null ? 0L
+                    : waitlistCtx.oldMovableQuantities().getOrDefault(qe.getKey(), 0L);
+                relThresholds.put(prefix + qe.getKey().bucketId(), Math.addExact(oldQty, 1L));
+            }
+            ImprovementSpec impSpec = null;
+            WaitlistImprovementInput wi = waitlistCtx.improvement();
+            if (wi != null && wi.mode() == ImprovementMode.EARLIER) {
+                var oldStartsRel = new LinkedHashMap<String, Long>();
+                for (var oe : wi.oldStartByItem().entrySet()) {
+                    oldStartsRel.put(oe.getKey().toString(), relUs(origin, oe.getValue()));
+                }
+                impSpec = ImprovementSpec.earlier(oldStartsRel);
+            } else if (wi != null && wi.mode() == ImprovementMode.BETTER) {
+                long fixedEndRel = wi.fixedMaxServiceEnd() == null ? Long.MIN_VALUE : relUs(origin, wi.fixedMaxServiceEnd());
+                var fixedSpansRel = wi.fixedPatientSpans().stream()
+                    .map(iv -> new IntervalMicros(relUs(origin, iv.start()), relUs(origin, iv.end())))
+                    .toList();
+                impSpec = ImprovementSpec.better(
+                    wi.oldSoftPenaltyP0(),
+                    relUs(origin, wi.oldMaxServiceEndH0()),
+                    wi.oldPatientGapUsW0(),
+                    fixedEndRel,
+                    fixedSpansRel);
+            }
+            wlSpec = new WaitlistSolveSpec(witnessChoiceIds, relThresholds, impSpec);
+            // Bind waitlist witness & improvement spec into domainId (§8.2)
+            var enc = new CanonicalEncoder("wl-domain-v2").field("base", domainId);
+            enc.field("wCount", String.valueOf(witnessChoiceIds.size()));
+            for (String w : witnessChoiceIds) enc.field("w", w);
+            for (var rt : relThresholds.entrySet()) enc.field("rb", rt.getKey() + "=" + rt.getValue());
+            if (impSpec != null) enc.field("imp", impSpec.mode().name());
+            domainId = enc.sha256Hex();
+        }
         var problem = new OrderProblem(domainId, tasks, edges, balances, constraints.strictSameDay(),
-            0L, relUs(origin, windowEnd));
+            0L, relUs(origin, windowEnd), wlSpec);
         return new BuiltDomain(problem, domainId, Collections.unmodifiableMap(bindings), truncated, totalOptions);
     }
 

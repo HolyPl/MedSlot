@@ -165,7 +165,14 @@ public class WaitlistConfiguration {
                 }
             }
 
-            // 2. Claim & process up to 2 due waitlist_work items per tick
+            // 2. Sweep any due CHANGE waitlist offers (independent of ordinary booking_hold expiry!)
+            try {
+                waitlistService.sweepDueChangeOffers(20);
+            } catch (Exception ex) {
+                LOG.debug("WaitlistBackgroundWorker CHANGE expiry sweep skipped: {}", ex.getMessage());
+            }
+
+            // 3. Claim & process up to 2 due waitlist_work items per tick
             for (int i = 0; i < 2; i++) {
                 if (!running.get() || stopped.get()) break;
                 try {

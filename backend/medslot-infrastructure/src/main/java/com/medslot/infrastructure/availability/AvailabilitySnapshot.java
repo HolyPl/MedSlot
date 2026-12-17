@@ -19,7 +19,15 @@ public final class AvailabilitySnapshot {
 
     public record ConfigProblem(String reason, String dimension, String detail) {}
 
-    public record FrozenOffset(int beforeSeconds, int afterSeconds) {}
+    public record FrozenOffset(int beforeSeconds, int afterSeconds, int bufferSeconds) {
+        public FrozenOffset(int beforeSeconds, int afterSeconds) {
+            this(beforeSeconds, afterSeconds, 0);
+        }
+        /** Total planned tail {@code c + b} used for planned slot occupation {@code [s - p, s + d + c + b)}. */
+        public int plannedAfterSeconds() { return Math.addExact(afterSeconds, bufferSeconds); }
+        /** Mandatory physical/safety cleanup tail {@code c} ONLY (never includes consumable buffer {@code b}). */
+        public int cleanupAfterSeconds() { return afterSeconds; }
+    }
     public record EquipmentNeedDef(String capabilityCode, int quantity) {}
     public record StaffNeedDef(String kind, int quantity) {}
     public record FrozenCombination(UUID id, List<UUID> equipmentIds, List<UUID> staffResourceIds, List<UUID> roomIds) {}

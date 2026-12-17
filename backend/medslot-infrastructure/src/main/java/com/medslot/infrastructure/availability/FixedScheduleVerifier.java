@@ -272,7 +272,7 @@ public final class FixedScheduleVerifier {
             // Patient full offset interval & window containment.
             var patientOffset = rule.offsets().get(OccupationResourceKind.PATIENT);
             Instant patientStart = a.serviceStart().minusSeconds(patientOffset.beforeSeconds());
-            Instant patientEnd = serviceEnd.plusSeconds(patientOffset.afterSeconds());
+            Instant patientEnd = serviceEnd.plusSeconds(patientOffset.plannedAfterSeconds());
             if (a.serviceStart().isBefore(input.windowStart()) || serviceEnd.isAfter(input.windowEnd())
                 || patientStart.isBefore(input.windowStart()) || patientEnd.isAfter(input.windowEnd())) {
                 violations.add(new Violation(itemId, "OUTSIDE_PATIENT_WINDOW", "service or patient occupation outside window"));
@@ -291,7 +291,7 @@ public final class FixedScheduleVerifier {
                 };
                 var off = rule.offsets().get(offKind);
                 Instant uStart = a.serviceStart().minusSeconds(off.beforeSeconds());
-                Instant uEnd = serviceEnd.plusSeconds(off.afterSeconds());
+                Instant uEnd = serviceEnd.plusSeconds(off.plannedAfterSeconds());
                 unitSpans.computeIfAbsent(u.unitId(), k -> new ArrayList<>()).add(new SpanEntry(itemId, uStart, uEnd));
 
                 var parentCfg = snapshot.configurationWindows().getOrDefault(parentKey, List.of());
@@ -307,7 +307,7 @@ public final class FixedScheduleVerifier {
                 reqMap.put(keyId, new com.medslot.domain.availability.OffsetAvailability.Requirement(
                     keyId,
                     Duration.ofSeconds(-(long) off.beforeSeconds()),
-                    Duration.ofSeconds((long) rule.durationSeconds() + off.afterSeconds()),
+                    Duration.ofSeconds((long) rule.durationSeconds() + off.plannedAfterSeconds()),
                     parentCfg));
             }
             var combo = new com.medslot.domain.availability.CombinationAvailability.Combination(base.id().toString(), resIds);
@@ -315,7 +315,7 @@ public final class FixedScheduleVerifier {
             var timeCheck = verifier.verify(combo, reqMap, patientObj, windowInterval,
                 Duration.ofSeconds(rule.durationSeconds()), a.serviceStart(),
                 Duration.ofSeconds(-(long) patientOffset.beforeSeconds()),
-                Duration.ofSeconds((long) rule.durationSeconds() + patientOffset.afterSeconds()));
+                Duration.ofSeconds((long) rule.durationSeconds() + patientOffset.plannedAfterSeconds()));
             if (!timeCheck.timeValid()) {
                 for (var v : timeCheck.violations()) {
                     violations.add(new Violation(itemId, "TIME_OR_EXTERNAL_CONFLICT", v.code() + ":" + v.objectId()));

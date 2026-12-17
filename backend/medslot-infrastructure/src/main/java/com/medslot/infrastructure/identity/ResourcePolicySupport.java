@@ -183,7 +183,7 @@ final class ResourcePolicySupport {
         var resources=new ArrayList<AllocationResource>();CalendarWindow patient=null;
         Instant end=start.plusSeconds(duration);
         for(var offset:offsets.offsets()){
-            Instant from=start.minusSeconds(offset.beforeSeconds()),until=end.plusSeconds(offset.afterSeconds());
+            Instant from=start.minusSeconds(offset.beforeSeconds()),until=end.plusSeconds(offset.plannedAfterSeconds());
             if(offset.resourceKind()==OccupationResourceKind.PATIENT){patient=new CalendarWindow(from,until);continue;}
             CalendarResourceKind kind=switch(offset.resourceKind()){case EQUIPMENT->CalendarResourceKind.EQUIPMENT;case STAFF->CalendarResourceKind.STAFF;case ROOM->CalendarResourceKind.ROOM;default->throw new IllegalStateException();};
             var ids=switch(kind){case EQUIPMENT->selected.equipmentIds();case STAFF->selected.staffResourceIds();case ROOM->selected.roomIds();};

@@ -774,9 +774,12 @@ public final class InternalAppointmentConfirmService {
                 UUID deptId = departmentByItem.get(pi.itemId());
                 jdbc.update("""
                     INSERT INTO exam_task(tenant_id,id,appointment_id,hold_id,item_id,patient_id,department_id,
-                      status,version,recovery_status)
-                    VALUES (?,?,?,?,?,?,?,'SCHEDULED',1,'NONE')
-                    """, tenantId, taskId, appointmentId, command.holdId(), pi.itemId(), self.patientId(), deptId);
+                      status,version,recovery_status,original_planned_start,original_planned_end)
+                    SELECT ?,?,?,?,?,?,?,'SCHEDULED',1,'NONE',h.service_start,h.service_end
+                    FROM hold_item h
+                    WHERE h.tenant_id = ? AND h.hold_id = ? AND h.item_id = ?
+                    """, tenantId, taskId, appointmentId, command.holdId(), pi.itemId(), self.patientId(), deptId,
+                    tenantId, command.holdId(), pi.itemId());
                 taskSummaries.add(new TaskSummary(taskId, pi.itemId(), deptId, "SCHEDULED", 1L));
             }
             hook.onStage(ConfirmFaultPoint.AFTER_LAST_TASK);

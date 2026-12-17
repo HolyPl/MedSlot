@@ -102,7 +102,8 @@ class AppDrivenWaitlistWorkerIT {
         LocalDate day = LocalDate.of(2030, 12, 10);
         Instant ds0 = day.atStartOfDay(ZoneOffset.UTC).toInstant();
         Instant slotStart = ds0.plusSeconds(9 * 3600);
-        Instant slotEnd = slotStart.plusSeconds(1800);
+        Instant slotMid = slotStart.plusSeconds(1800);
+        Instant slotEnd = slotMid.plusSeconds(1800);
 
         String tk = "appwl-" + UUID.randomUUID().toString().substring(0, 6);
         UUID tenantId = identity.bootstrap(tk, "App WL Tenant", "admin", PASS).id();
@@ -116,6 +117,10 @@ class AppDrivenWaitlistWorkerIT {
         UUID patB = identity.createPatient(admin, tenantId, "pb", "Patient B").id();
         identity.createPatientAccount(admin, tenantId, patB, "patb", PASS);
         String tokB = identity.login(tk, "patb", PASS).token();
+
+        UUID patC = identity.createPatient(admin, tenantId, "pc", "Patient C").id();
+        identity.createPatientAccount(admin, tenantId, patC, "patc", PASS);
+        String tokC = identity.login(tk, "patc", PASS).token();
 
         UUID stM = identity.createStaff(admin, tenantId, deptId, "st1", "Tech 1").id();
         UUID stR = identity.createStaffResource(admin, tenantId, deptId, stM, StaffResourceKind.TECHNICIAN).id();
@@ -153,15 +158,15 @@ class AppDrivenWaitlistWorkerIT {
         v = identity.replaceResourcePolicy(admin, tenantId, ex.id(), v,
             List.of(new ResourceCombination(UUID.randomUUID(), List.of(eq.id()), List.of(stR), List.of(rm.id()))), List.of()).version();
         v = identity.replaceBookingPolicy(admin, tenantId, ex.id(), v, new BookingRules("UTC", day, day,
-            0, 86400 * 3650, true, 0, true, 0, true, false, 120, 0, WaitlistOrder.REGISTRATION_ORDER)).version();
+            0, 86400 * 3650, true, 0, true, 0, true, true, 120, 0, WaitlistOrder.REGISTRATION_ORDER)).version();
         v = identity.replaceExamConsumables(admin, tenantId, ex.id(), v, List.of(new ConsumableNeed(cons.id(), 1))).version();
         identity.publishExamRule(admin, tenantId, ex.id(), v, "WL App Driven");
 
-        // 1. Patient A books the ONLY 30m slot [09:00, 09:30)
+        // 1. Patient A books [09:00, 09:30), Patient B books [09:30, 10:00)
         UUID ordA = UUID.randomUUID();
         identity.createExamOrder(admin, tenantId, ordA, patA, List.of(new OrderItemInput(UUID.randomUUID(), ex.id(), List.of())));
         var pA = postJson("/api/tenants/" + tenantId + "/exam-orders/" + ordA + "/plans", tokA, null,
-            Map.of("expectedRevision", 1, "windowStart", slotStart.toString(), "windowEnd", slotEnd.toString(), "topK", 1));
+            Map.of("expectedRevision", 1, "windowStart", slotStart.toString(), "windowEnd", slotMid.toString(), "topK", 1));
         assertEquals(200, pA.getStatusCode().value());
         JsonNode p0 = pA.getBody().path("plans").get(0);
         var hA = postJson("/api/tenants/" + tenantId + "/holds", tokA, UUID.randomUUID().toString(),
@@ -172,18 +177,43 @@ class AppDrivenWaitlistWorkerIT {
         assertEquals(201, cA.getStatusCode().value());
         String apptA = cA.getBody().path("appointmentId").asText();
 
-        // 2. Patient B registers NEW waitlist entry on the same slot
         UUID ordB = UUID.randomUUID();
         UUID itemB = UUID.randomUUID();
         identity.createExamOrder(admin, tenantId, ordB, patB, List.of(new OrderItemInput(itemB, ex.id(), List.of())));
-        var wlReg = postJson("/api/tenants/" + tenantId + "/waitlist/entries", tokB, UUID.randomUUID().toString(),
-            Map.of("orderId", ordB.toString(), "orderRevision", 1, "mode", "NEW", "noticeSeconds", 0, "allowSubstitution", false,
+        var pB = postJson("/api/tenants/" + tenantId + "/exam-orders/" + ordB + "/plans", tokB, null,
+            Map.of("expectedRevision", 1, "windowStart", slotMid.toString(), "windowEnd", slotEnd.toString(), "topK", 1));
+        assertEquals(200, pB.getStatusCode().value());
+        JsonNode pB0 = pB.getBody().path("plans").get(0);
+        var hB = postJson("/api/tenants/" + tenantId + "/holds", tokB, UUID.randomUUID().toString(),
+            Map.of("planId", pB0.path("planId").asText(), "planDigest", pB0.path("planDigest").asText()));
+        assertEquals(201, hB.getStatusCode().value());
+        var cB = postJson("/api/tenants/" + tenantId + "/holds/" + hB.getBody().path("holdId").asText() + "/confirm", tokB, UUID.randomUUID().toString(),
+            Map.of("expectedHoldVersion", 1, "planDigest", pB0.path("planDigest").asText()));
+        assertEquals(201, cB.getStatusCode().value());
+        String apptB = cB.getBody().path("appointmentId").asText();
+
+        // 2. Patient B registers CHANGE(EARLIER) wanting [09:00, 10:00); Patient C registers NEW wanting [09:30, 10:00)
+        var wlRegB = postJson("/api/tenants/" + tenantId + "/waitlist/entries", tokB, UUID.randomUUID().toString(),
+            Map.of("orderId", ordB.toString(), "orderRevision", 1, "mode", "CHANGE",
+                "appointmentId", apptB, "expectedAppointmentVersion", 1,
+                "targetItemIds", List.of(itemB.toString()), "improvementMode", "EARLIER",
+                "noticeSeconds", 0, "allowSubstitution", false,
                 "itemConditions", List.of(Map.of("itemId", itemB.toString(), "earliestDate", day.toString(), "latestDate", day.toString(),
                     "allowedWindows", List.of(Map.of("start", slotStart.toString(), "end", slotEnd.toString()))))));
-        assertEquals(201, wlReg.getStatusCode().value());
-        String entryIdB = wlReg.getBody().path("entryId").asText();
+        assertEquals(201, wlRegB.getStatusCode().value(), "wlRegB=" + wlRegB.getBody());
+        String entryIdB = wlRegB.getBody().path("entryId").asText();
 
-        // 3. Patient A cancels via HTTP -> WaitlistBackgroundWorker AUTOMATICALLY publishes/consumes/matches!
+        UUID ordC = UUID.randomUUID();
+        UUID itemC = UUID.randomUUID();
+        identity.createExamOrder(admin, tenantId, ordC, patC, List.of(new OrderItemInput(itemC, ex.id(), List.of())));
+        var wlRegC = postJson("/api/tenants/" + tenantId + "/waitlist/entries", tokC, UUID.randomUUID().toString(),
+            Map.of("orderId", ordC.toString(), "orderRevision", 1, "mode", "NEW", "noticeSeconds", 0, "allowSubstitution", false,
+                "itemConditions", List.of(Map.of("itemId", itemC.toString(), "earliestDate", day.toString(), "latestDate", day.toString(),
+                    "allowedWindows", List.of(Map.of("start", slotMid.toString(), "end", slotEnd.toString()))))));
+        assertEquals(201, wlRegC.getStatusCode().value(), "wlRegC=" + wlRegC.getBody());
+        String entryIdC = wlRegC.getBody().path("entryId").asText();
+
+        // 3. Patient A cancels via HTTP -> WaitlistBackgroundWorker AUTOMATICALLY publishes/consumes/matches B (CHANGE)!
         var cpCancel = postJson("/api/tenants/" + tenantId + "/appointments/" + apptA + "/change-plans", tokA, null,
             Map.of("action", "CANCEL", "expectedVersion", 1, "reason", "app-driven waitlist trigger"));
         assertEquals(200, cpCancel.getStatusCode().value());
@@ -192,38 +222,60 @@ class AppDrivenWaitlistWorkerIT {
             Map.of("planId", pc0.path("planId").asText(), "planDigest", pc0.path("planDigest").asText(), "expectedVersion", 1));
         assertEquals(200, cancelResp.getStatusCode().value());
 
-        // 4. Poll GET /waitlist/entries/{entryIdB} until application-driven worker creates the PENDING offer (up to 15s)
-        JsonNode activeOffer = null;
+        // 4. Poll GET /waitlist/entries/{entryIdB} until application-driven worker automatically issues CHANGE offer
+        JsonNode offerB = null;
         long deadline = System.currentTimeMillis() + 15_000L;
         while (System.currentTimeMillis() < deadline) {
             var detail = getJson("/api/tenants/" + tenantId + "/waitlist/entries/" + entryIdB, tokB);
             assertEquals(200, detail.getStatusCode().value());
             if (!detail.getBody().path("activeOffer").isMissingNode() && !detail.getBody().path("activeOffer").isNull()) {
-                activeOffer = detail.getBody().path("activeOffer");
+                offerB = detail.getBody().path("activeOffer");
                 break;
             }
             Thread.sleep(150);
         }
-        assertNotNull(activeOffer, "Application-driven WaitlistBackgroundWorker must automatically issue PENDING offer");
-        String offerId = activeOffer.path("offerId").asText();
-        String offerDigest = activeOffer.path("planDigest").asText();
+        assertNotNull(offerB, "Application-driven worker must automatically issue CHANGE offer to B");
+        assertEquals("CHANGE", offerB.path("offerMode").asText());
 
-        // 5. Patient B accepts offer via HTTP -> CONFIRMED appointment!
-        var acceptResp = postJson("/api/tenants/" + tenantId + "/waitlist/offers/" + offerId + "/accept", tokB, UUID.randomUUID().toString(),
-            Map.of("expectedVersion", 1, "planDigest", offerDigest));
-        assertEquals(200, acceptResp.getStatusCode().value(), "acceptResp=" + acceptResp.getBody());
-        assertEquals("ACCEPTED", acceptResp.getBody().path("offerState").asText());
-        assertEquals("FULFILLED", acceptResp.getBody().path("entryState").asText());
-        assertEquals("CONFIRMED", acceptResp.getBody().path("appointmentStatus").asText());
+        // 5. Patient B accepts CHANGE offer -> moves to [09:00, 09:30) and frees [09:30, 10:00) in SAME chain!
+        var acceptB = postJson("/api/tenants/" + tenantId + "/waitlist/offers/" + offerB.path("offerId").asText() + "/accept",
+            tokB, UUID.randomUUID().toString(), Map.of("expectedVersion", 1, "planDigest", offerB.path("planDigest").asText()));
+        assertEquals(200, acceptB.getStatusCode().value(), "acceptB=" + acceptB.getBody());
+        assertEquals(apptB, acceptB.getBody().path("appointmentId").asText());
+        assertEquals(2L, acceptB.getBody().path("appointmentVersion").asLong());
 
-        // 6. Stop worker cleanly and verify zero leftover threads
+        // 6. Poll GET /waitlist/entries/{entryIdC} until application-driven worker automatically chains NEW offer to C!
+        JsonNode offerC = null;
+        long deadlineC = System.currentTimeMillis() + 15_000L;
+        while (System.currentTimeMillis() < deadlineC) {
+            var detail = getJson("/api/tenants/" + tenantId + "/waitlist/entries/" + entryIdC, tokC);
+            assertEquals(200, detail.getStatusCode().value());
+            if (!detail.getBody().path("activeOffer").isMissingNode() && !detail.getBody().path("activeOffer").isNull()) {
+                offerC = detail.getBody().path("activeOffer");
+                break;
+            }
+            Thread.sleep(150);
+        }
+        assertNotNull(offerC, "Application-driven worker must automatically chain NEW offer to C after B accepts!");
+        assertEquals("NEW", offerC.path("offerMode").asText());
+        assertEquals(offerB.path("chainId").asText(), offerC.path("chainId").asText(), "B and C must share the exact same chain_id!");
+
+        // 7. Patient C accepts NEW offer -> CONFIRMED appointment!
+        var acceptC = postJson("/api/tenants/" + tenantId + "/waitlist/offers/" + offerC.path("offerId").asText() + "/accept",
+            tokC, UUID.randomUUID().toString(), Map.of("expectedVersion", 1, "planDigest", offerC.path("planDigest").asText()));
+        assertEquals(200, acceptC.getStatusCode().value(), "acceptC=" + acceptC.getBody());
+        assertEquals("ACCEPTED", acceptC.getBody().path("offerState").asText());
+        assertEquals("FULFILLED", acceptC.getBody().path("entryState").asText());
+        assertEquals("CONFIRMED", acceptC.getBody().path("appointmentStatus").asText());
+
+        // 8. Stop worker cleanly and verify zero leftover threads
         waitlistWorker.stopAndAwait();
         assertTrue(waitlistWorker.isThreadTerminated(), "WaitlistBackgroundWorker thread must terminate cleanly");
         assertTrue(waitlistWorker.publishedCount() >= 1);
         assertTrue(waitlistWorker.consumedApplied() >= 1);
-        assertTrue(waitlistWorker.offersCreated() >= 1);
+        assertTrue(waitlistWorker.offersCreated() >= 2);
         assertEquals(0L, waitlistWorker.brokerErrors());
-        System.out.printf("D05_01_APP_WL_WORKER_EVIDENCE: published=%d consumed=%d works=%d offers=%d brokerErrors=%d terminated=%s%n",
+        System.out.printf("D05_02_APP_CHAIN_ABC_EVIDENCE: published=%d consumed=%d works=%d offers=%d brokerErrors=%d terminated=%s%n",
             waitlistWorker.publishedCount(), waitlistWorker.consumedApplied(),
             waitlistWorker.worksCompleted(), waitlistWorker.offersCreated(),
             waitlistWorker.brokerErrors(), waitlistWorker.isThreadTerminated());

@@ -96,7 +96,8 @@ public final class SchedulePlanService {
         int completedCount,
         int cancelledCount,
         List<AppointmentTaskDetail> tasks,
-        List<AppliedChangeSummary> changes
+        List<AppliedChangeSummary> changes,
+        FulfillmentReadSupport.EnrichedAppointmentFulfillment fulfillment
     ) {}
 
     private final DataSource dataSource;
@@ -323,9 +324,11 @@ public final class SchedulePlanService {
         int completedCount = (int) d.tasks().stream().filter(t -> "COMPLETED".equals(t.status())).count();
         int cancelledCount = (int) d.tasks().stream().filter(t -> "CANCELLED".equals(t.status())).count();
         List<AppliedChangeSummary> changes = changeService.listAppliedChanges(tenantId, appointmentId, 50);
+        FulfillmentReadSupport.EnrichedAppointmentFulfillment fulfillment =
+            FulfillmentReadSupport.readAppointmentFulfillmentInTx(jdbc, tenantId, appointmentId);
         return Optional.of(new AppointmentDetailWithChanges(
             d.appointmentId(), d.holdId(), d.orderId(), d.orderRevision(), d.status(), d.version(),
-            d.confirmedAt(), d.completedAt(), completedCount, cancelledCount, d.tasks(), changes));
+            d.confirmedAt(), d.completedAt(), completedCount, cancelledCount, d.tasks(), changes, fulfillment));
     }
 
     public AppointmentPage listAppointments(Actor patientActor, UUID tenantId, int limit, String cursor) {
@@ -488,22 +491,6 @@ public final class SchedulePlanService {
     }
 
     private static String serializeConstraintsSafe(PatientConstraintInput c) {
-        try {
-            var map = new LinkedHashMap<String, Object>();
-            map.put("topK", c.topK());
-            map.put("sameDayRequired", c.sameDayRequired());
-            map.put("allowCrossDay", c.allowCrossDay());
-            map.put("latestServiceEnd", c.latestServiceEnd() == null ? null : c.latestServiceEnd().toString());
-            map.put("requiredStaffCount", c.requiredStaffIds().size());
-            map.put("requiredEquipmentCount", c.requiredEquipmentIds().size());
-            map.put("preferredStaffCount", c.preferredStaffIds().size());
-            map.put("preferredEquipmentCount", c.preferredEquipmentIds().size());
-            map.put("allowedWindowItems", c.perItemAllowedWindows().size());
-            map.put("preferredWindowItems", c.preferredWindows().size());
-            map.put("allowedSubstitutionsCount", c.allowedSubstitutions().size());
-            return MAPPER.writeValueAsString(map);
-        } catch (Exception e) {
-            throw new IllegalStateException("failed to serialize constraints summary", e);
-        }
+        return PatientConstraintCodec.serializeV2(c);
     }
 }

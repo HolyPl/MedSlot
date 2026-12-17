@@ -121,6 +121,6 @@ public final class DagConstraintPropagator {
         }
         return new OrderProblem(problem.domainId(), prunedTasks, problem.edges(),
             problem.quantityBalances(), problem.strictSameDay(),
-            problem.hardWindowStartUs(), problem.hardWindowEndUs());
+            problem.hardWindowStartUs(), problem.hardWindowEndUs(), problem.waitlistSpec());
     }
 }

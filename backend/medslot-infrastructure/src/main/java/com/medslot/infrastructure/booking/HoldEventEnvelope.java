@@ -43,6 +43,37 @@ public final class HoldEventEnvelope {
         return "resources-released:" + tenantId + ":" + appointmentId + ":" + changeId;
     }
 
+    public static String recoverySolveQueuedEventId(UUID tenantId, UUID jobId) {
+        return "recovery-solve-queued:" + tenantId + ":" + jobId;
+    }
+
+    public static String recoverySolveQueued(UUID tenantId, UUID jobId, UUID groupId, long generation, Instant occurredAt) {
+        var payload = new LinkedHashMap<String, Object>();
+        payload.put("jobId", jobId.toString());
+        payload.put("groupId", groupId.toString());
+        payload.put("generation", generation);
+        payload.put("occurredAt", occurredAt.toString());
+        return build(tenantId, recoverySolveQueuedEventId(tenantId, jobId),
+            "RecoverySolveQueued", "RecoverySolveJob", jobId, generation, payload);
+    }
+
+    public static String incidentChangedEventId(UUID tenantId, UUID groupId, long generation, String changeKind) {
+        return "incident-changed:" + tenantId + ":" + groupId + ":g" + generation + ":" + changeKind;
+    }
+
+    public static String incidentChanged(UUID tenantId, UUID incidentId, UUID groupId, long factVersion,
+                                         long generation, String changeKind, Instant occurredAt) {
+        var payload = new LinkedHashMap<String, Object>();
+        payload.put("incidentId", incidentId.toString());
+        payload.put("groupId", groupId.toString());
+        payload.put("factVersion", factVersion);
+        payload.put("generation", generation);
+        payload.put("changeKind", changeKind);
+        payload.put("occurredAt", occurredAt.toString());
+        return build(tenantId, incidentChangedEventId(tenantId, groupId, generation, changeKind),
+            "IncidentChanged", "IncidentGroup", groupId, generation, payload);
+    }
+
     public static String holdCreated(UUID tenantId, UUID holdId, Instant expiresAt) {
         return build(tenantId, createdEventId(holdId), "HoldCreated", "Hold", holdId, 1L,
             Map.of("holdId", holdId.toString(), "version", 1L, "expiresAt", expiresAt.toString()));
@@ -194,6 +225,15 @@ public final class HoldEventEnvelope {
                                            List<Map<String, Object>> releasedUnitIntervals,
                                            List<Map<String, Object>> releasedQuantities,
                                            long registrationWatermark, Instant occurredAt) {
+        return resourcesReleased(tenantId, appointmentId, changeId, version, releasedUnitIntervals,
+            releasedQuantities, registrationWatermark, null, null, occurredAt);
+    }
+
+    public static String resourcesReleased(UUID tenantId, UUID appointmentId, UUID changeId, long version,
+                                           List<Map<String, Object>> releasedUnitIntervals,
+                                           List<Map<String, Object>> releasedQuantities,
+                                           long registrationWatermark, UUID waitlistChainId, UUID waitlistOfferId,
+                                           Instant occurredAt) {
         var payload = new LinkedHashMap<String, Object>();
         payload.put("appointmentId", appointmentId.toString());
         payload.put("changeId", changeId.toString());
@@ -201,9 +241,49 @@ public final class HoldEventEnvelope {
         payload.put("releasedUnitIntervals", releasedUnitIntervals);
         payload.put("releasedQuantities", releasedQuantities);
         payload.put("registrationWatermark", registrationWatermark);
+        if (waitlistChainId != null && waitlistOfferId != null) {
+            payload.put("waitlistManaged", true);
+            payload.put("waitlistChainId", waitlistChainId.toString());
+            payload.put("waitlistOfferId", waitlistOfferId.toString());
+        }
         payload.put("occurredAt", occurredAt.toString());
         return build(tenantId, resourcesReleasedEventId(tenantId, appointmentId, changeId),
             "ResourcesReleased", "Appointment", appointmentId, version, payload);
+    }
+
+    public static String waitlistChangeOfferExpiryDueEventId(UUID tenantId, UUID offerId, long version) {
+        return "waitlist-change-offer-expiry-due:" + tenantId + ":" + offerId + ":v" + version;
+    }
+
+    public static String waitlistChangeOfferExpiryDue(UUID tenantId, UUID offerId, long version, Instant expiresAt) {
+        var payload = new LinkedHashMap<String, Object>();
+        payload.put("offerId", offerId.toString());
+        payload.put("version", version);
+        payload.put("expiresAt", expiresAt.toString());
+        return build(tenantId, waitlistChangeOfferExpiryDueEventId(tenantId, offerId, version),
+            "WaitlistChangeOfferExpiryDue", "WaitlistOffer", offerId, version, payload);
+    }
+
+    public static String delayImpactDetectedEventId(UUID tenantId, UUID sourceTaskId, long sourceVersion, UUID targetTaskId, String impactKind) {
+        return UUID.nameUUIDFromBytes(("DelayImpactDetected:" + tenantId + ":" + sourceTaskId + ":" + sourceVersion
+            + ":" + targetTaskId + ":" + impactKind).getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
+    }
+
+    public static String delayImpactDetected(
+        UUID tenantId, UUID sourceTaskId, long sourceVersion, UUID targetTaskId, String impactKind,
+        Instant extensionStart, Instant extensionEnd, Instant detectionCutoff, List<String> subjects
+    ) {
+        var payload = new LinkedHashMap<String, Object>();
+        payload.put("sourceTaskId", sourceTaskId.toString());
+        payload.put("sourceTaskVersion", sourceVersion);
+        payload.put("targetTaskId", targetTaskId.toString());
+        payload.put("impactKind", impactKind);
+        payload.put("extensionStart", extensionStart.toString());
+        payload.put("extensionEnd", extensionEnd.toString());
+        payload.put("detectionCutoff", detectionCutoff.toString());
+        payload.put("subjects", subjects);
+        return build(tenantId, delayImpactDetectedEventId(tenantId, sourceTaskId, sourceVersion, targetTaskId, impactKind),
+            "DelayImpactDetected", "ExamTask", targetTaskId, sourceVersion, payload);
     }
 
     private static String build(UUID tenantId, String eventId, String eventType, String aggregateType,

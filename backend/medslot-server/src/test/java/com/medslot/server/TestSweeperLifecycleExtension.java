@@ -29,6 +29,12 @@ public final class TestSweeperLifecycleExtension implements InvocationIntercepto
                 if (ctx.containsBean("holdExpiryMqWorker")) {
                     ctx.getBean(HoldExpiryMqWorker.class).stopAndAwait();
                 }
+                if (ctx.containsBean("delayImpactBackgroundScanner")) {
+                    ctx.getBean(com.medslot.server.fulfillment.FulfillmentConfiguration.DelayImpactBackgroundScanner.class).stopAndAwait();
+                }
+                if (ctx.containsBean("incidentBackgroundWorker")) {
+                    ctx.getBean(com.medslot.server.incident.IncidentConfiguration.IncidentBackgroundWorker.class).stopAndAwait();
+                }
             }
         } catch (Throwable ignored) {
             // Non-Spring tests or failed context startups simply proceed to @AfterAll.
