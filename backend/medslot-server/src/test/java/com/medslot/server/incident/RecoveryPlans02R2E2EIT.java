@@ -335,7 +335,7 @@ class RecoveryPlans02R2E2EIT {
             rawFacts.returnedMovableO(), rawFacts.totalBucketCaps(), rawFacts.versionSnapshotJson(), rawFacts.factsDigest(), 0, 0);
         var malCompiled = new com.medslot.infrastructure.incident.RecoveryDomainBuilder.CompiledDomain(
             malformedRaw, compiled.problem(), compiled.optionMetaByTaskAndChoice(), compiled.domainDigest(),
-            compiled.expiresAt(), false, null, false);
+            compiled.expiresAt(), false, null, false, null);
         var malVer = RawFactRecoveryVerifier.verifyAgainstRawFacts(malCompiled, forgedSol);
         assertFalse(malVer.valid());
         assertTrue(malVer.reason().contains("RAW_MALFORMED_RULE"));

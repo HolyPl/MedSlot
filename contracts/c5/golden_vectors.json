@@ -1,0 +1,47 @@
+{
+  "schemaVersion": "1.0",
+  "digestDomain": "IR_V1",
+  "vectors": [
+    {
+      "name": "v2_chinese_shanghai_deadline",
+      "description": "ConstraintSet v2 with Asia/Shanghai anchor and LATEST_FINISH inclusive c1",
+      "set": {
+        "schemaVersion": "1.0",
+        "setId": "set-p",
+        "version": 2,
+        "orderRef": "o1",
+        "orderRevision": 1,
+        "itemRefs": ["i1", "i2"],
+        "policyDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "zone": "Asia/Shanghai",
+        "anchorAsOf": "2030-04-01T08:00:00Z",
+        "constraints": [
+          {
+            "id": "c1",
+            "type": "LATEST_FINISH",
+            "items": ["i2", "i1"],
+            "value": {
+              "instant": "2030-04-02T02:00:00Z",
+              "inclusive": true
+            },
+            "strength": "HARD",
+            "source": "USER_CONFIRMED",
+            "sourceRef": {
+              "turnId": "turn-1",
+              "startCodePoint": 0,
+              "endCodePoint": 4,
+              "quotedText": "测试原句"
+            },
+            "scope": "CURRENT_RUN",
+            "revision": 1,
+            "status": "ACTIVE",
+            "relaxation": "USER_CONFIRM_REQUIRED"
+          }
+        ],
+        "orderedAlternatives": [],
+        "pending": []
+      },
+      "expectedDigest": "c623d1bcf8fed381dc3e99bccaca9584bf20be51ebf4c592eeb58296be5fe378"
+    }
+  ]
+}

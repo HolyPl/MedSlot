@@ -1,0 +1,162 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://medslot.local/contracts/c5/constraint_ir_v1.schema.json",
+  "title": "MedSlot Constraint IR v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "setId",
+    "version",
+    "orderRef",
+    "orderRevision",
+    "itemRefs",
+    "policyDigest",
+    "zone",
+    "anchorAsOf",
+    "constraints",
+    "orderedAlternatives",
+    "pending"
+  ],
+  "properties": {
+    "schemaVersion": { "const": "1.0" },
+    "setId": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "version": { "type": "integer", "minimum": 1 },
+    "orderRef": { "type": "string", "pattern": "^o[1-9][0-9]*$" },
+    "orderRevision": { "type": "integer", "minimum": 1 },
+    "itemRefs": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 10,
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^i[1-9][0-9]*$" }
+    },
+    "policyDigest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "zone": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "anchorAsOf": { "type": "string", "format": "date-time" },
+    "constraints": {
+      "type": "array",
+      "maxItems": 32,
+      "items": { "$ref": "#/$defs/constraintEntry" }
+    },
+    "orderedAlternatives": {
+      "type": "array",
+      "maxItems": 3,
+      "items": { "$ref": "#/$defs/orderedAlternative" }
+    },
+    "pending": {
+      "type": "array",
+      "maxItems": 32,
+      "items": { "type": "string", "minLength": 1, "maxLength": 32 }
+    }
+  },
+  "$defs": {
+    "sourceRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["turnId", "startCodePoint", "endCodePoint"],
+      "properties": {
+        "turnId": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "startCodePoint": { "type": "integer", "minimum": 0, "maximum": 1024 },
+        "endCodePoint": { "type": "integer", "minimum": 0, "maximum": 1024 },
+        "quotedText": { "type": "string", "maxLength": 256 }
+      }
+    },
+    "timeWindow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["start", "end"],
+      "properties": {
+        "start": { "type": "string", "format": "date-time" },
+        "end": { "type": "string", "format": "date-time" }
+      }
+    },
+    "constraintValue": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "instant": { "type": "string", "format": "date-time" },
+        "inclusive": { "type": "boolean" },
+        "windows": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": { "$ref": "#/$defs/timeWindow" }
+        },
+        "resourceAliases": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^(eq|st|rm)[1-9][0-9]*$" }
+        },
+        "flag": { "type": "boolean" }
+      }
+    },
+    "constraintEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "type",
+        "items",
+        "value",
+        "strength",
+        "source",
+        "sourceRef",
+        "scope",
+        "revision",
+        "status",
+        "relaxation"
+      ],
+      "properties": {
+        "id": { "type": "string", "pattern": "^c[1-9][0-9]*$" },
+        "type": {
+          "enum": [
+            "ALLOWED_WINDOWS",
+            "LATEST_FINISH",
+            "EARLIEST_START",
+            "SAME_DAY",
+            "ALLOW_CROSS_DAY",
+            "REQUIRED_EQUIPMENT",
+            "PREFERRED_EQUIPMENT",
+            "REQUIRED_STAFF",
+            "PREFERRED_STAFF",
+            "PREFERRED_WINDOWS"
+          ]
+        },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 10,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^i[1-9][0-9]*$" }
+        },
+        "value": { "$ref": "#/$defs/constraintValue" },
+        "strength": { "enum": ["HARD", "SOFT", "PENDING"] },
+        "source": { "enum": ["SYSTEM_LOCKED", "USER_DRAFT", "USER_CONFIRMED"] },
+        "sourceRef": { "$ref": "#/$defs/sourceRef" },
+        "scope": { "const": "CURRENT_RUN" },
+        "revision": { "type": "integer", "minimum": 1 },
+        "status": { "enum": ["ACTIVE", "REVOKED", "SUPERSEDED"] },
+        "relaxation": { "enum": ["NEVER", "USER_CONFIRM_REQUIRED", "DISCUSSABLE"] }
+      }
+    },
+    "orderedAlternative": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["branchId", "priorityOrder", "label", "localConstraints", "requiresExplicitConfirm"],
+      "properties": {
+        "branchId": { "type": "string", "pattern": "^alt[0-2]$" },
+        "priorityOrder": { "type": "integer", "minimum": 0, "maximum": 2 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "localConstraints": {
+          "type": "array",
+          "maxItems": 16,
+          "items": { "$ref": "#/$defs/constraintEntry" }
+        },
+        "requiresExplicitConfirm": { "type": "boolean" }
+      }
+    }
+  }
+}

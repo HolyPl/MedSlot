@@ -286,6 +286,50 @@ public final class HoldEventEnvelope {
             "DelayImpactDetected", "ExamTask", targetTaskId, sourceVersion, payload);
     }
 
+    public static String unitDayPlanChangedEventId(UUID tenantId, UUID unitId, java.time.LocalDate utcDay, long version) {
+        return "unit-day-changed:" + tenantId + ":" + unitId + ":" + utcDay + ":v" + version;
+    }
+
+    public static String unitDayPlanChanged(UUID tenantId, UUID unitId, java.time.LocalDate utcDay, long version, Instant occurredAt) {
+        var payload = new LinkedHashMap<String, Object>();
+        payload.put("unitId", unitId.toString());
+        payload.put("utcDay", utcDay.toString());
+        payload.put("version", version);
+        payload.put("occurredAt", occurredAt.toString());
+        return build(tenantId, unitDayPlanChangedEventId(tenantId, unitId, utcDay, version),
+            "UnitDayPlanChanged", "ResourceCapacityUnit", unitId, version, payload);
+    }
+
+    public static String recoveryBatchCommittedEventId(UUID tenantId, UUID commitId) {
+        return "recovery-batch-committed:" + tenantId + ":" + commitId;
+    }
+
+    public static String recoveryBatchCommitted(UUID tenantId, UUID commitId, UUID reviewId, long generation,
+                                                long reviewVersion, int appointmentCount, Instant occurredAt) {
+        var payload = new LinkedHashMap<String, Object>();
+        payload.put("commitId", commitId.toString());
+        payload.put("reviewId", reviewId.toString());
+        payload.put("generation", generation);
+        payload.put("reviewVersion", reviewVersion);
+        payload.put("appointmentCount", appointmentCount);
+        payload.put("occurredAt", occurredAt.toString());
+        return build(tenantId, recoveryBatchCommittedEventId(tenantId, commitId),
+            "RecoveryBatchCommitted", "RecoveryReview", reviewId, reviewVersion, payload);
+    }
+
+    public static String incidentResolvedEventId(UUID tenantId, UUID incidentId, long factVersion) {
+        return "incident-resolved:" + tenantId + ":" + incidentId + ":v" + factVersion;
+    }
+
+    public static String incidentResolved(UUID tenantId, UUID incidentId, long factVersion, Instant resolvedAt) {
+        var payload = new LinkedHashMap<String, Object>();
+        payload.put("incidentId", incidentId.toString());
+        payload.put("factVersion", factVersion);
+        payload.put("resolvedAt", resolvedAt.toString());
+        return build(tenantId, incidentResolvedEventId(tenantId, incidentId, factVersion),
+            "IncidentResolved", "Incident", incidentId, factVersion, payload);
+    }
+
     private static String build(UUID tenantId, String eventId, String eventType, String aggregateType,
                                 UUID aggregateId, long version, Map<String, Object> payload) {
         var envelope = new LinkedHashMap<String, Object>();

@@ -215,7 +215,7 @@ public final class RecoveryPlanService {
 
             // Reuse active QUEUED/RUNNING job or valid non-expired non-stale proofFormat=2 READY/PARTIAL job
             var existingJobs = txJdbc.queryForList("""
-                SELECT id, state, expires_at, version_snapshot::text AS vsnap
+                SELECT id, state, expires_at, input_digest, domain_digest, version_snapshot::text AS vsnap
                 FROM recovery_solve_job
                 WHERE tenant_id = ? AND group_id = ? AND generation = ?
                 ORDER BY created_at DESC LIMIT 1
@@ -230,7 +230,9 @@ public final class RecoveryPlanService {
                     Instant now = CanonicalHoldPlan.truncateToMicros(
                         txJdbc.queryForObject("SELECT clock_timestamp()", OffsetDateTime.class).toInstant());
                     boolean notExpired = exp != null && now.isBefore(exp);
-                    boolean notStale = !IncidentService.isRecoveryJobSnapshotStaleInTx(txJdbc, tenantId, (String) ej.get("vsnap"));
+                    boolean notStale = !IncidentService.isRecoveryJobSnapshotStaleInTx(txJdbc, tenantId, (String) ej.get("vsnap"))
+                        && verifyPersistedPlansIntegrity(txJdbc, tenantId, canonGroupId, liveGen, ejId,
+                            (String) ej.get("input_digest"), (String) ej.get("domain_digest"), exp) == null;
                     reusable = notExpired && notStale;
                 }
                 if (reusable) {
@@ -343,22 +345,17 @@ public final class RecoveryPlanService {
                     WHERE tenant_id = ? AND job_id = ?
                     ORDER BY rank ASC
                     """, tenantId, jobId);
-                plans = pRows.stream().map(r -> new RecoveryPlanView(
-                    (UUID) r.get("id"), ((Number) r.get("rank")).intValue(),
-                    (String) r.get("plan_digest"), (String) r.get("change_signature"),
-                    ((Number) r.get("recovered_appointments")).intValue(),
-                    ((Number) r.get("damaged_appointments")).intValue(),
-                    ((Number) r.get("recovered_target_tasks")).intValue(),
-                    ((Number) r.get("total_target_tasks")).intValue(),
-                    ((Number) r.get("changed_patients")).intValue(),
-                    ((Number) r.get("total_abs_shift_us")).longValue(),
-                    ((Number) r.get("changed_resource_slots")).intValue(),
-                    ((Number) r.get("same_day_waiting_us")).longValue(),
-                    ((Number) r.get("total_soft_penalty")).longValue(),
-                    ts(r.get("expires_at")),
-                    parseAssignments((String) r.get("assignments_json")),
-                    parseStringList((String) r.get("unres_json"))
-                )).toList();
+                String integrityErr = verifyLoadedPlanRows(
+                    tenantId, canonGroupId, jobGen, jobId,
+                    (String) j.get("input_digest"), (String) j.get("domain_digest"),
+                    expiresAt, pRows);
+                if (integrityErr != null) {
+                    isStale = true;
+                    staleReason = integrityErr;
+                    effectiveState = "STALE";
+                } else {
+                    plans = mapPlanViews(pRows);
+                }
             }
 
             return new RecoveryJobDetail(
@@ -600,21 +597,23 @@ public final class RecoveryPlanService {
                 break;
             }
 
-            // Determine unresolved damaged appointments for blocker discovery
-            var unresolvedDamaged = new LinkedHashSet<UUID>();
+            // Determine seed appointments for blocker discovery:
+            // Include unresolved damaged appointments AND already-expanded movable blockers (so L2 discovers C!)
+            var seedForDiscovery = new LinkedHashSet<UUID>();
             if (!layerVerifiedSolutions.isEmpty()) {
                 for (String u : layerVerifiedSolutions.getFirst().unresolvedAppointmentIds()) {
-                    unresolvedDamaged.add(UUID.fromString(u));
+                    seedForDiscovery.add(UUID.fromString(u));
                 }
             } else {
                 for (var a : rawFacts.appointments().values()) {
-                    if (a.damaged() && !a.forceUnresolved()) unresolvedDamaged.add(a.appointmentId());
+                    if (a.damaged() && !a.forceUnresolved()) seedForDiscovery.add(a.appointmentId());
                 }
             }
+            seedForDiscovery.addAll(extraExpandedAppts);
 
             int currentTasks = rawFacts.appointments().values().stream().mapToInt(a -> a.tasks().size()).sum();
             if (currentTasks < RecoveryDomainBuilder.MAX_TOTAL_SCOPE_TASKS) {
-                var disc = domainBuilder.discoverBlockers(rawFacts, unresolvedDamaged, rawFacts.appointments().keySet());
+                var disc = domainBuilder.discoverBlockers(rawFacts, seedForDiscovery, rawFacts.appointments().keySet());
                 if (disc.truncated()) bestTruncReason = appendTrunc(bestTruncReason, disc.truncationReason());
                 extraExpandedAppts.addAll(disc.rankedNewAppointments());
             } else {
@@ -630,6 +629,10 @@ public final class RecoveryPlanService {
                 bestProofLevel, List.of(), bestTruncReason, faultHook);
         }
         if (bestSolutions.isEmpty()) {
+            if (bestCompiled.missingQuotaReason() != null) {
+                return commitResult(job, bestCompiled, bestScopeLayers, "UNKNOWN", bestCompiled.missingQuotaReason(),
+                    bestProofLevel, List.of(), bestTruncReason, faultHook);
+            }
             return commitResult(job, bestCompiled, bestScopeLayers, "MANUAL_REQUIRED", bestStatusReason,
                 bestProofLevel, List.of(), bestTruncReason, faultHook);
         }
@@ -637,6 +640,10 @@ public final class RecoveryPlanService {
         var top1 = bestSolutions.getFirst();
         int damagedCount = (int) bestCompiled.problem().appointments().stream().filter(RecoveryAppointment::damaged).count();
         int recoveredCount = damagedCount - top1.objective().unresolvedAppointments();
+        if (recoveredCount == 0 && damagedCount > 0 && bestCompiled.missingQuotaReason() != null) {
+            return commitResult(job, bestCompiled, bestScopeLayers, "UNKNOWN", bestCompiled.missingQuotaReason(),
+                bestProofLevel, List.of(), bestTruncReason, faultHook);
+        }
         String finalState;
         if (recoveredCount == 0 && damagedCount > 0) {
             finalState = "MANUAL_REQUIRED";
@@ -747,17 +754,20 @@ public final class RecoveryPlanService {
                             o.choiceId(), o.absTimeShiftUs(), o.changedResourceSlots(),
                             origUnits, propUnits, o.quantityDemands()));
                     }
+                    var sortedUnres = new ArrayList<>(new TreeSet<>(sol.unresolvedAppointmentIds()));
+                    assignViews.sort(Comparator.comparing(a -> a.taskId().toString()));
                     String assignJson = serialize(assignViews);
-                    String unresJson = serialize(new TreeSet<>(sol.unresolvedAppointmentIds()));
+                    String unresJson = serialize(sortedUnres);
                     var obj = sol.objective();
-                    String planDigest = hashStrings("RECOVERY_PLAN_V2",
-                        job.tenantId().toString(), job.groupId().toString(), Long.toString(job.generation()),
-                        job.jobId().toString(), Integer.toString(rank), inputDigest, compiled.domainDigest(),
-                        sol.changeSignature(), assignJson, unresJson,
-                        Integer.toString(obj.unresolvedAppointments()), Integer.toString(obj.unresolvedTargetTasks()),
-                        Integer.toString(obj.changedPatients()), Long.toString(obj.totalAbsTimeShiftUs()),
-                        Integer.toString(obj.changedResourceSlots()), Long.toString(obj.sameDayWaitingUs()),
-                        Long.toString(obj.totalSoftPenalty()), compiled.expiresAt().toString());
+                    int recAppts = damagedAppts - obj.unresolvedAppointments();
+                    int recTargetTasks = totalTargetTasks - obj.unresolvedTargetTasks();
+                    String planDigest = computeCanonicalPlanDigestV3(
+                        job.tenantId(), job.groupId(), job.generation(), job.jobId(), rank,
+                        inputDigest, compiled.domainDigest(), sol.changeSignature(),
+                        assignViews, sortedUnres,
+                        recAppts, damagedAppts, recTargetTasks, totalTargetTasks,
+                        obj.changedPatients(), obj.totalAbsTimeShiftUs(), obj.changedResourceSlots(),
+                        obj.sameDayWaitingUs(), obj.totalSoftPenalty(), compiled.expiresAt());
                     txJdbc.update("""
                         INSERT INTO recovery_plan(
                             tenant_id, id, job_id, group_id, generation, rank, plan_digest, change_signature,
@@ -798,6 +808,11 @@ public final class RecoveryPlanService {
                     scopeLayers, truncReason, statusReason, enrichedSnapJson,
                     job.tenantId(), job.jobId(), job.fence());
                 if (upd != 1) throw new StaleSolveRollbackException("conditional job update != 1");
+                if ("MANUAL_REQUIRED".equals(finalState) || "PARTIAL".equals(finalState)) {
+                    RecoveryCaseService.openManualCasesForGroupInTx(
+                        txJdbc, job.tenantId(), job.groupId(), job.generation(),
+                        "SOLVE_" + finalState, job.jobId(), null, null);
+                }
                 return finalState;
             });
         } catch (StaleSolveRollbackException ex) {
@@ -811,11 +826,16 @@ public final class RecoveryPlanService {
         int delay = BACKOFF_SECONDS[Math.min(Math.max(0, job.attemptCount() - 1), BACKOFF_SECONDS.length - 1)];
         identity.withSystemTenantTransaction(job.tenantId(), txJdbc -> {
             if (terminal) {
-                txJdbc.update("""
+                int upd = txJdbc.update("""
                     UPDATE recovery_solve_job
                     SET state = 'UNKNOWN', lease_until = NULL, status_reason = ?, updated_at = clock_timestamp()
                     WHERE tenant_id = ? AND id = ? AND fence = ? AND state = 'RUNNING' AND lease_until > clock_timestamp()
                     """, "RETRY_EXHAUSTED:" + msg, job.tenantId(), job.jobId(), job.fence());
+                if (upd == 1) {
+                    RecoveryCaseService.openManualCasesForGroupInTx(
+                        txJdbc, job.tenantId(), job.groupId(), job.generation(),
+                        "SOLVE_UNKNOWN_EXHAUSTED", job.jobId(), null, null);
+                }
             } else {
                 txJdbc.update("""
                     UPDATE recovery_solve_job
@@ -875,6 +895,181 @@ public final class RecoveryPlanService {
             cur = next;
         }
         return cur;
+    }
+
+    static String verifyPersistedPlansIntegrity(
+        JdbcTemplate jdbc, UUID tenantId, UUID groupId, long generation, UUID jobId,
+        String inputDigest, String domainDigest, Instant jobExpiresAt
+    ) {
+        var pRows = jdbc.queryForList("""
+            SELECT id, rank, plan_digest, change_signature,
+                   recovered_appointments, damaged_appointments,
+                   recovered_target_tasks, total_target_tasks,
+                   changed_patients, total_abs_shift_us, changed_resource_slots,
+                   same_day_waiting_us, total_soft_penalty, expires_at,
+                   assignments::text AS assignments_json, unresolved_items::text AS unres_json
+            FROM recovery_plan
+            WHERE tenant_id = ? AND job_id = ?
+            ORDER BY rank ASC
+            """, tenantId, jobId);
+        return verifyLoadedPlanRows(tenantId, groupId, generation, jobId, inputDigest, domainDigest, jobExpiresAt, pRows);
+    }
+
+    static String verifyLoadedPlanRows(
+        UUID tenantId, UUID groupId, long generation, UUID jobId,
+        String inputDigest, String domainDigest, Instant jobExpiresAt,
+        List<Map<String, Object>> pRows
+    ) {
+        if (pRows.isEmpty()) return "PROOF_NO_PERSISTED_PLANS";
+        if (inputDigest == null || domainDigest == null || jobExpiresAt == null) return "PROOF_MISSING_JOB_METADATA";
+        for (int idx = 0; idx < pRows.size(); idx++) {
+            var r = pRows.get(idx);
+            int rank = ((Number) r.get("rank")).intValue();
+            if (rank != idx + 1 || rank < 1 || rank > 3) return "PROOF_RANK_SEQUENCE_INVALID";
+            String storedDigest = (String) r.get("plan_digest");
+            String changeSig = (String) r.get("change_signature");
+            int recAppts = ((Number) r.get("recovered_appointments")).intValue();
+            int dmgAppts = ((Number) r.get("damaged_appointments")).intValue();
+            int recTasks = ((Number) r.get("recovered_target_tasks")).intValue();
+            int totTasks = ((Number) r.get("total_target_tasks")).intValue();
+            int chPats = ((Number) r.get("changed_patients")).intValue();
+            long absShift = ((Number) r.get("total_abs_shift_us")).longValue();
+            int chSlots = ((Number) r.get("changed_resource_slots")).intValue();
+            long waitUs = ((Number) r.get("same_day_waiting_us")).longValue();
+            long softPen = ((Number) r.get("total_soft_penalty")).longValue();
+            Instant planExp = ts(r.get("expires_at"));
+            if (planExp == null || !planExp.equals(jobExpiresAt)) return "PROOF_EXPIRY_MISMATCH";
+
+            List<PlanAssignmentView> assigns = parseAssignmentsStrict((String) r.get("assignments_json"));
+            List<String> unres = parseStringListStrict((String) r.get("unres_json"));
+            if (assigns == null || unres == null) return "PROOF_PAYLOAD_CORRUPT";
+            if (recAppts + unres.size() != dmgAppts) return "PROOF_APPOINTMENT_COUNT_MISMATCH";
+
+            String recomputed = computeCanonicalPlanDigestV3(
+                tenantId, groupId, generation, jobId, rank,
+                inputDigest, domainDigest, changeSig,
+                assigns, unres,
+                recAppts, dmgAppts, recTasks, totTasks,
+                chPats, absShift, chSlots, waitUs, softPen, planExp);
+            if (!recomputed.equals(storedDigest)) {
+                return "PROOF_DIGEST_MISMATCH";
+            }
+        }
+        return null;
+    }
+
+    static List<RecoveryPlanView> mapPlanViews(List<Map<String, Object>> pRows) {
+        return pRows.stream().map(r -> new RecoveryPlanView(
+            (UUID) r.get("id"), ((Number) r.get("rank")).intValue(),
+            (String) r.get("plan_digest"), (String) r.get("change_signature"),
+            ((Number) r.get("recovered_appointments")).intValue(),
+            ((Number) r.get("damaged_appointments")).intValue(),
+            ((Number) r.get("recovered_target_tasks")).intValue(),
+            ((Number) r.get("total_target_tasks")).intValue(),
+            ((Number) r.get("changed_patients")).intValue(),
+            ((Number) r.get("total_abs_shift_us")).longValue(),
+            ((Number) r.get("changed_resource_slots")).intValue(),
+            ((Number) r.get("same_day_waiting_us")).longValue(),
+            ((Number) r.get("total_soft_penalty")).longValue(),
+            ts(r.get("expires_at")),
+            parseAssignments((String) r.get("assignments_json")),
+            parseStringList((String) r.get("unres_json"))
+        )).toList();
+    }
+
+    /**
+     * Canonical, order-independent SHA-256 plan digest (V3, §15.1.3):
+     * Uses length-prefixed strings, UTC epoch microseconds, and sorted unsigned UUIDs — never hashes raw jsonb::text.
+     */
+    public static String computeCanonicalPlanDigestV3(
+        UUID tenantId, UUID groupId, long generation, UUID jobId, int rank,
+        String inputDigest, String domainDigest, String changeSignature,
+        List<PlanAssignmentView> assignments, List<String> unresolvedAppointments,
+        int recoveredAppts, int damagedAppts, int recoveredTargetTasks, int totalTargetTasks,
+        int changedPatients, long totalAbsShiftUs, int changedResourceSlots,
+        long sameDayWaitingUs, long totalSoftPenalty, Instant expiresAt
+    ) {
+        var parts = new ArrayList<String>();
+        parts.add("RECOVERY_PLAN_V3");
+        parts.add(tenantId.toString());
+        parts.add(groupId.toString());
+        parts.add(Long.toString(generation));
+        parts.add(jobId.toString());
+        parts.add(Integer.toString(rank));
+        parts.add(inputDigest == null ? "" : inputDigest);
+        parts.add(domainDigest == null ? "" : domainDigest);
+        parts.add(changeSignature == null ? "" : changeSignature);
+        parts.add(Integer.toString(recoveredAppts));
+        parts.add(Integer.toString(damagedAppts));
+        parts.add(Integer.toString(recoveredTargetTasks));
+        parts.add(Integer.toString(totalTargetTasks));
+        parts.add(Integer.toString(changedPatients));
+        parts.add(Long.toString(totalAbsShiftUs));
+        parts.add(Integer.toString(changedResourceSlots));
+        parts.add(Long.toString(sameDayWaitingUs));
+        parts.add(Long.toString(totalSoftPenalty));
+        parts.add(Long.toString(RecoveryDomainBuilder.instantToMicros(expiresAt)));
+
+        var sortedUnres = new TreeSet<>(unresolvedAppointments == null ? List.of() : unresolvedAppointments);
+        parts.add("U:" + sortedUnres.size());
+        parts.addAll(sortedUnres);
+
+        var sortedAssigns = new ArrayList<>(assignments == null ? List.of() : assignments);
+        sortedAssigns.sort(Comparator.comparing(a -> a.taskId().toString()));
+        parts.add("A:" + sortedAssigns.size());
+        for (var a : sortedAssigns) {
+            parts.add(a.taskId().toString());
+            parts.add(a.appointmentId().toString());
+            parts.add(Boolean.toString(a.changed()));
+            parts.add(Boolean.toString(a.unresolved()));
+            parts.add(Long.toString(RecoveryDomainBuilder.instantToMicros(a.originalStart())));
+            parts.add(Long.toString(RecoveryDomainBuilder.instantToMicros(a.proposedStart())));
+            parts.add(Long.toString(RecoveryDomainBuilder.instantToMicros(a.proposedEnd())));
+            parts.add(a.choiceId() == null ? "" : a.choiceId());
+            parts.add(Long.toString(a.absTimeShiftUs()));
+            parts.add(Integer.toString(a.changedResourceSlots()));
+            encodeUnitList(parts, "OU", a.originalUnits());
+            encodeUnitList(parts, "PU", a.proposedUnits());
+            var qMap = new TreeMap<>(a.quantityDemands() == null ? Map.of() : a.quantityDemands());
+            parts.add("QD:" + qMap.size());
+            for (var q : qMap.entrySet()) {
+                parts.add(q.getKey());
+                parts.add(Long.toString(q.getValue()));
+            }
+        }
+        return hashStrings(parts.toArray(String[]::new));
+    }
+
+    private static void encodeUnitList(List<String> parts, String tag, List<ResourceUnitMappingView> units) {
+        var sorted = new ArrayList<>(units == null ? List.of() : units);
+        sorted.sort(Comparator.comparing((ResourceUnitMappingView u) -> u.resourceKind())
+            .thenComparing(u -> u.unitId().toString()));
+        parts.add(tag + ":" + sorted.size());
+        for (var u : sorted) {
+            parts.add(u.resourceKind());
+            parts.add(u.parentId().toString());
+            parts.add(u.unitId().toString());
+            parts.add(Long.toString(RecoveryDomainBuilder.instantToMicros(u.start())));
+            parts.add(Long.toString(RecoveryDomainBuilder.instantToMicros(u.end())));
+        }
+    }
+
+    private static List<PlanAssignmentView> parseAssignmentsStrict(String json) {
+        if (json == null) return null;
+        try {
+            return MAPPER.readValue(json, MAPPER.getTypeFactory().constructCollectionType(List.class, PlanAssignmentView.class));
+        } catch (Exception ex) {
+            return null;
+        }
+    }
+
+    private static List<String> parseStringListStrict(String json) {
+        if (json == null) return null;
+        try {
+            return MAPPER.readValue(json, MAPPER.getTypeFactory().constructCollectionType(List.class, String.class));
+        } catch (Exception ex) {
+            return null;
+        }
     }
 
     private static List<PlanAssignmentView> parseAssignments(String json) {

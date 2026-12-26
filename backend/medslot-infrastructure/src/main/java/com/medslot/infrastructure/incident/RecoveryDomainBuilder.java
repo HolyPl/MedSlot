@@ -149,7 +149,8 @@ public final class RecoveryDomainBuilder {
         Instant expiresAt,
         boolean truncated,
         String truncationReason,
-        boolean softObjectiveComplete
+        boolean softObjectiveComplete,
+        String missingQuotaReason
     ) {}
 
     public record BlockerDiscoveryResult(
@@ -309,7 +310,7 @@ public final class RecoveryDomainBuilder {
                     SELECT appointment_id, constraints::text
                     FROM appointment_change
                     WHERE tenant_id = ? AND appointment_id = ANY(?) AND state = 'APPLIED' AND action = 'RESCHEDULE'
-                    ORDER BY applied_at ASC, id::text ASC
+                    ORDER BY result_version ASC, id::text ASC
                     """, (rs, n) -> latestAppliedChangeConstraints.put(rs.getObject(1, UUID.class), rs.getString(2)),
                     tenantId, apptArr);
 
@@ -978,6 +979,7 @@ public final class RecoveryDomainBuilder {
         String truncReason = facts.truncationReason();
         boolean softComplete = true;
         Instant earliestMovableStart = null;
+        StringBuilder missingQuotaDiag = new StringBuilder();
 
         for (var appt : facts.appointments().values()) {
             if (!appt.decodedConstraints().softPreferencesComplete()) softComplete = false;
@@ -1023,7 +1025,7 @@ public final class RecoveryDomainBuilder {
                             if (pe != null) continuationPoints.add(pe.plusNanos(e.minGapUs() * 1000L));
                         }
                     }
-                    var built = buildMovableOptions(facts, appt, t, constraints, allowCrossDay, apptOrigDay, continuationPoints, perTaskCap);
+                    var built = buildMovableOptions(facts, appt, t, constraints, allowCrossDay, apptOrigDay, continuationPoints, perTaskCap, missingQuotaDiag);
                     if (built.truncated()) {
                         truncated = true;
                         if (truncReason == null) truncReason = "TASK_CANDIDATES_CAPPED_" + perTaskCap;
@@ -1061,8 +1063,9 @@ public final class RecoveryDomainBuilder {
         var problem = new RecoveryProblem(domainDigest, t0Us, recAppts, recTasks, recEdges,
             facts.totalBucketCaps(), RecoveryModel.DEFAULT_MAX_TOTAL_CANDIDATES, RecoveryModel.DEFAULT_MAX_CLIQUE_MEMBERS);
 
+        String mQuota = missingQuotaDiag.isEmpty() ? null : missingQuotaDiag.toString();
         return new CompiledDomain(facts, problem, Collections.unmodifiableMap(optMeta),
-            domainDigest, expiresAt, truncated, truncReason, softComplete);
+            domainDigest, expiresAt, truncated, truncReason, softComplete, mQuota);
     }
 
     /**
@@ -1074,45 +1077,96 @@ public final class RecoveryDomainBuilder {
     ) {
         if (unresolvedDamagedAppts.isEmpty()) return new BlockerDiscoveryResult(List.of(), false, null);
 
-        // 1. Collect legal alternative units and their probe envelopes + scarce buckets
+        // 1. Collect legal alternative units, patient IDs, and scarce stock/quota buckets across seedAppts
         var probeEnvelopeByUnit = new LinkedHashMap<UUID, TimeInterval>();
-        var probeUnitsByDamagedTask = new LinkedHashMap<UUID, Set<UUID>>();
+        var probeUnitsByTask = new LinkedHashMap<UUID, Set<UUID>>();
+        var probePatientIds = new LinkedHashSet<UUID>();
         var taskOrigStart = new HashMap<UUID, Instant>();
         var scarceStockIds = new LinkedHashSet<UUID>();
         var scarceQuotaBucketIds = new LinkedHashSet<UUID>();
+        var jointQuotaDemand = new HashMap<UUID, Long>();
+        var jointStockDemand = new HashMap<UUID, Long>();
 
         for (UUID aid : unresolvedDamagedAppts) {
             var appt = facts.appointments().get(aid);
             if (appt == null || appt.forceUnresolved()) continue;
+            probePatientIds.add(appt.patientId());
             var constraints = appt.decodedConstraints().constraints();
             for (var t : appt.tasks()) {
                 if (t.frozen() || t.frozenRule() == null || !t.frozenRule().problems().isEmpty()) continue;
                 taskOrigStart.put(t.taskId(), t.originalStart());
                 var unitSet = new LinkedHashSet<UUID>();
                 var combos = expandLegalUnitTuples(facts, t, constraints);
+                var taskQuotaBuckets = new LinkedHashSet<UUID>();
+                ZoneId pZone = facts.institutionZone();
+                if (t.frozenRule().policy() != null && t.frozenRule().policy().zoneId() != null) {
+                    try { pZone = ZoneId.of(t.frozenRule().policy().zoneId()); } catch (Exception ignored) {}
+                }
+                LocalDate origDay = t.originalStart().atZone(pZone).toLocalDate();
+                // Compute task's actual allowed probe envelope [probeLo, probeHi) intersected with patient constraints & cross-day!
+                Instant probeLo = facts.readStart();
+                Instant probeHi = facts.readEnd();
+                if (constraints != null) {
+                    if (constraints.latestServiceEnd() != null && constraints.latestServiceEnd().isBefore(probeHi)) {
+                        probeHi = constraints.latestServiceEnd();
+                    }
+                    if (constraints.perItemAllowedWindows().containsKey(t.itemId())) {
+                        Instant wLo = null, wHi = null;
+                        for (var iv : constraints.perItemAllowedWindows().get(t.itemId())) {
+                            if (wLo == null || iv.start().isBefore(wLo)) wLo = iv.start();
+                            if (wHi == null || iv.end().isAfter(wHi)) wHi = iv.end();
+                        }
+                        if (wLo != null && wLo.isAfter(probeLo)) probeLo = wLo;
+                        if (wHi != null && wHi.isBefore(probeHi)) probeHi = wHi;
+                    }
+                    if (constraints.sameDayRequired() || !constraints.allowCrossDay()) {
+                        Instant dLo = origDay.atStartOfDay(pZone).toInstant();
+                        Instant dHi = origDay.plusDays(1).atStartOfDay(pZone).toInstant();
+                        if (dLo.isAfter(probeLo)) probeLo = dLo;
+                        if (dHi.isBefore(probeHi)) probeHi = dHi;
+                    }
+                }
+                if (!probeLo.isBefore(probeHi)) continue;
+                var ruleOffs = t.frozenRule().offsets();
                 for (var tuple : combos) {
                     for (var u : tuple.units()) {
                         unitSet.add(u.unitId());
-                        probeEnvelopeByUnit.merge(u.unitId(), new TimeInterval(facts.readStart(), facts.readEnd()),
+                        var uOff = ruleOffs.get(OccupationResourceKind.valueOf(u.kind()));
+                        Instant uLo = probeLo.minusSeconds(uOff == null ? 0 : uOff.beforeSeconds());
+                        Instant uHi = probeHi.plusSeconds(uOff == null ? 0 : uOff.afterSeconds() + uOff.bufferSeconds());
+                        probeEnvelopeByUnit.merge(u.unitId(), new TimeInterval(uLo, uHi),
                             (a, b) -> new TimeInterval(a.start().isBefore(b.start()) ? a.start() : b.start(),
                                 a.end().isAfter(b.end()) ? a.end() : b.end()));
+                        var qb = facts.quotaBucketsByKey().get(new QuotaKey(QuotaResourceKind.valueOf(u.kind()), u.parentId(), origDay));
+                        if (qb != null) taskQuotaBuckets.add(qb.id());
                     }
                 }
-                probeUnitsByDamagedTask.put(t.taskId(), unitSet);
+                for (UUID qbid : taskQuotaBuckets) {
+                    long d = jointQuotaDemand.merge(qbid, 1L, Long::sum);
+                    long cap = facts.totalBucketCaps().getOrDefault("QUOTA:" + qbid, 0L);
+                    if (cap < d) scarceQuotaBucketIds.add(qbid);
+                }
+                probeUnitsByTask.put(t.taskId(), unitSet);
 
-                // Check scarce stock/quota buckets (where B + O < need)
+                // Check scarce stock & consumable quota buckets (where B + O < joint demand)
                 for (var cn : t.frozenRule().consumableNeeds()) {
+                    long jd = jointStockDemand.merge(cn.consumableId(), (long) cn.quantity(), Long::sum);
                     long cap = facts.totalBucketCaps().getOrDefault("STOCK:" + cn.consumableId(), 0L);
-                    if (cap < cn.quantity()) scarceStockIds.add(cn.consumableId());
+                    if (cap < jd) scarceStockIds.add(cn.consumableId());
+                    var cqb = facts.quotaBucketsByKey().get(new QuotaKey(QuotaResourceKind.CONSUMABLE, cn.consumableId(), origDay));
+                    if (cqb != null) {
+                        long qCap = facts.totalBucketCaps().getOrDefault("QUOTA:" + cqb.id(), 0L);
+                        if (qCap < jd) scarceQuotaBucketIds.add(cqb.id());
+                    }
                 }
             }
         }
-        if (probeEnvelopeByUnit.isEmpty() && scarceStockIds.isEmpty() && scarceQuotaBucketIds.isEmpty()) {
+        if (probeEnvelopeByUnit.isEmpty() && probePatientIds.isEmpty() && scarceStockIds.isEmpty() && scarceQuotaBucketIds.isEmpty()) {
             return new BlockerDiscoveryResult(List.of(), false, null);
         }
 
-        // 2. Query PG for ordinary movable SCHEDULED appointments blocking those units or scarce buckets (LIMIT 65!)
-        var scores = new LinkedHashMap<UUID, long[]>(); // [unlockableDamagedTasks, overlapUs, minDistUs]
+        // 2. Query PG for ordinary movable SCHEDULED appointments blocking units, patients, or scarce stock/quota buckets (LIMIT 65!)
+        var scores = new LinkedHashMap<UUID, long[]>(); // [unlockableTasks, overlapOrReclaimUs, minDistUs]
         boolean truncated = false;
         try (Connection conn = dataSource.getConnection()) {
             var jdbc = new JdbcTemplate(new SingleConnectionDataSource(conn, true));
@@ -1141,11 +1195,16 @@ public final class RecoveryDomainBuilder {
                     UUID candAppt = (UUID) r[0];
                     if (existingScopeAppts.contains(candAppt)) continue;
                     UUID uid = (UUID) r[1];
-                    long ovUs = Math.max(1L, instantToMicros((Instant) r[3]) - instantToMicros((Instant) r[2]));
+                    TimeInterval env = probeEnvelopeByUnit.get(uid);
+                    Instant rLo = (Instant) r[2], rHi = (Instant) r[3];
+                    if (env != null && !(rLo.isBefore(env.end()) && env.start().isBefore(rHi))) {
+                        continue; // Outside this task's actual allowed probe envelope!
+                    }
+                    long ovUs = Math.max(1L, instantToMicros(rHi) - instantToMicros(rLo));
                     Instant bStart = (Instant) r[4];
                     int unlocks = 0;
                     long minDist = Long.MAX_VALUE;
-                    for (var pe : probeUnitsByDamagedTask.entrySet()) {
+                    for (var pe : probeUnitsByTask.entrySet()) {
                         if (pe.getValue().contains(uid)) {
                             unlocks++;
                             long d = Math.abs(instantToMicros(bStart) - instantToMicros(taskOrigStart.get(pe.getKey())));
@@ -1156,6 +1215,55 @@ public final class RecoveryDomainBuilder {
                     acc[0] += unlocks;
                     acc[1] += ovUs;
                     acc[2] = Math.min(acc[2], minDist);
+                }
+            }
+            if (!probePatientIds.isEmpty()) {
+                var rows = query(jdbc, """
+                    SELECT DISTINCT t.appointment_id, lower(g.span), upper(g.span)
+                    FROM booking_span_guard g
+                    JOIN exam_task t ON (t.tenant_id, t.hold_id, t.item_id) = (g.tenant_id, g.hold_id, g.item_id)
+                    JOIN hold_item h ON (h.tenant_id, h.hold_id, h.item_id) = (t.tenant_id, t.hold_id, t.item_id)
+                    WHERE g.tenant_id = ? AND g.subject_kind = 'PATIENT' AND g.source_kind = 'RESOURCE_ALLOCATION'
+                      AND g.subject_id = ANY(?) AND g.span && tstzrange(?, ?, '[)')
+                      AND t.status = 'SCHEDULED' AND h.service_start > ?
+                    ORDER BY t.appointment_id ASC
+                    LIMIT ?
+                    """, (rs, n) -> new Object[]{
+                        rs.getObject(1, UUID.class),
+                        rs.getObject(2, OffsetDateTime.class).toInstant(),
+                        rs.getObject(3, OffsetDateTime.class).toInstant()
+                    }, facts.tenantId(), probePatientIds.toArray(UUID[]::new), facts.readStart(), facts.readEnd(),
+                    facts.freezeBoundary(), BLOCKER_PROBE_LIMIT + 1);
+                if (rows.size() > BLOCKER_PROBE_LIMIT) truncated = true;
+                for (int i = 0; i < Math.min(rows.size(), BLOCKER_PROBE_LIMIT); i++) {
+                    UUID candAppt = (UUID) rows.get(i)[0];
+                    if (existingScopeAppts.contains(candAppt)) continue;
+                    long ovUs = Math.max(1L, instantToMicros((Instant) rows.get(i)[2]) - instantToMicros((Instant) rows.get(i)[1]));
+                    long[] acc = scores.computeIfAbsent(candAppt, k -> new long[]{0L, 0L, Long.MAX_VALUE});
+                    acc[0] += 1;
+                    acc[1] += ovUs;
+                }
+            }
+            if (!scarceQuotaBucketIds.isEmpty()) {
+                var rows = query(jdbc, """
+                    SELECT DISTINCT t.appointment_id, qr.quantity
+                    FROM quota_reservation qr
+                    JOIN exam_task t ON (t.tenant_id, t.hold_id, t.item_id) = (qr.tenant_id, qr.hold_id, qr.item_id)
+                    JOIN hold_item h ON (h.tenant_id, h.hold_id, h.item_id) = (t.tenant_id, t.hold_id, t.item_id)
+                    WHERE qr.tenant_id = ? AND qr.bucket_id = ANY(?)
+                      AND qr.released_at IS NULL AND qr.consumed_at IS NULL
+                      AND t.status = 'SCHEDULED' AND h.service_start > ?
+                    ORDER BY t.appointment_id ASC
+                    LIMIT ?
+                    """, (rs, n) -> new Object[]{rs.getObject(1, UUID.class), rs.getLong(2)},
+                    facts.tenantId(), scarceQuotaBucketIds.toArray(UUID[]::new), facts.freezeBoundary(), BLOCKER_PROBE_LIMIT + 1);
+                if (rows.size() > BLOCKER_PROBE_LIMIT) truncated = true;
+                for (int i = 0; i < Math.min(rows.size(), BLOCKER_PROBE_LIMIT); i++) {
+                    UUID candAppt = (UUID) rows.get(i)[0];
+                    if (existingScopeAppts.contains(candAppt)) continue;
+                    long[] acc = scores.computeIfAbsent(candAppt, k -> new long[]{0L, 0L, Long.MAX_VALUE});
+                    acc[0] += 1;
+                    acc[1] += (Long) rows.get(i)[1];
                 }
             }
             if (!scarceStockIds.isEmpty()) {
@@ -1218,7 +1326,8 @@ public final class RecoveryDomainBuilder {
     private BuiltOptionsResult buildMovableOptions(
         RawFacts facts, RawAppointmentFact appt, RawTaskFact t,
         com.medslot.infrastructure.availability.OrderCandidateFacade.PatientConstraintInput constraints,
-        boolean allowCrossDay, LocalDate apptOrigDay, List<Instant> continuationPoints, int perTaskCap
+        boolean allowCrossDay, LocalDate apptOrigDay, List<Instant> continuationPoints, int perTaskCap,
+        StringBuilder missingQuotaDiag
     ) {
         var rule = t.frozenRule();
         long durSec = rule.durationSeconds();
@@ -1333,11 +1442,15 @@ public final class RecoveryDomainBuilder {
                 Instant ce = cs.plusSeconds(durSec);
                 long csUs = instantToMicros(cs);
                 long ceUs = instantToMicros(ce);
-                LocalDate localDay = cs.atZone(facts.institutionZone()).toLocalDate();
+                ZoneId policyZone = facts.institutionZone();
+                if (rule.policy() != null && rule.policy().zoneId() != null) {
+                    try { policyZone = ZoneId.of(rule.policy().zoneId()); } catch (Exception ignored) {}
+                }
+                LocalDate localDay = cs.atZone(policyZone).toLocalDate();
 
-                // Compute exact stock & quota demands for this candidate!
-                var qtyDemands = computeQuantityDemands(facts, rule, tuple.units(), localDay);
-                if (qtyDemands == null) continue; // Missing required quota bucket definition -> reject!
+                // Compute exact stock & quota demands for this candidate (STRICT: missing quota bucket or zone mismatch rejects!)
+                var qtyDemands = computeQuantityDemands(facts, rule, tuple.units(), localDay, missingQuotaDiag);
+                if (qtyDemands == null) continue;
 
                 // Build exact unit spans and canonical dedup key
                 var unitSpansMap = new LinkedHashMap<String, SpanUs>();
@@ -1516,27 +1629,48 @@ public final class RecoveryDomainBuilder {
         }
     }
 
-    /** Computes exact STOCK + QUOTA bucket demands for a candidate; returns null if a required bucket is missing! */
+    /** Computes exact STOCK + QUOTA bucket demands for a candidate; returns null if ANY required bucket or zone is missing/mismatched! */
     private static Map<String, Long> computeQuantityDemands(
-        RawFacts facts, FrozenRule rule, List<UnitSpec> units, LocalDate localDay
+        RawFacts facts, FrozenRule rule, List<UnitSpec> units, LocalDate localDay, StringBuilder diag
     ) {
+        if (rule.policy() == null || rule.policy().zoneId() == null) {
+            if (diag != null && diag.isEmpty()) diag.append("MISSING_RULE_POLICY_ZONE");
+            return null;
+        }
+        String expectedZone = rule.policy().zoneId();
         var out = new LinkedHashMap<String, Long>();
         for (var cn : rule.consumableNeeds()) {
             if (cn.quantity() <= 0) continue;
-            if (!facts.stockAvailableB().containsKey(cn.consumableId())) return null;
-            out.merge("STOCK:" + cn.consumableId(), (long) cn.quantity(), Long::sum);
-            // Also check CONSUMABLE daily quota bucket if defined
-            var cqb = facts.quotaBucketsByKey().get(new QuotaKey(QuotaResourceKind.CONSUMABLE, cn.consumableId(), localDay));
-            if (cqb != null) {
-                out.merge("QUOTA:" + cqb.id(), (long) cn.quantity(), Long::sum);
+            if (!facts.stockAvailableB().containsKey(cn.consumableId())) {
+                if (diag != null && diag.isEmpty()) diag.append("MISSING_STOCK_BALANCE:").append(cn.consumableId());
+                return null;
             }
+            out.merge("STOCK:" + cn.consumableId(), (long) cn.quantity(), Long::sum);
+            var cqb = facts.quotaBucketsByKey().get(new QuotaKey(QuotaResourceKind.CONSUMABLE, cn.consumableId(), localDay));
+            if (cqb == null) {
+                if (diag != null && diag.isEmpty()) diag.append("MISSING_QUOTA_BUCKET:CONSUMABLE:").append(cn.consumableId()).append(':').append(localDay);
+                return null;
+            }
+            if (!expectedZone.equals(cqb.zoneId())) {
+                if (diag != null && diag.isEmpty()) diag.append("QUOTA_ZONE_MISMATCH:CONSUMABLE:").append(cqb.id());
+                return null;
+            }
+            out.merge("QUOTA:" + cqb.id(), (long) cn.quantity(), Long::sum);
         }
+        var seenParents = new HashSet<String>();
         for (var u : units) {
+            if (!seenParents.add(u.kind() + ":" + u.parentId())) continue;
             var qk = new QuotaKey(QuotaResourceKind.valueOf(u.kind()), u.parentId(), localDay);
             var qb = facts.quotaBucketsByKey().get(qk);
-            if (qb != null) {
-                out.merge("QUOTA:" + qb.id(), 1L, Long::sum);
+            if (qb == null) {
+                if (diag != null && diag.isEmpty()) diag.append("MISSING_QUOTA_BUCKET:").append(u.kind()).append(':').append(u.parentId()).append(':').append(localDay);
+                return null;
             }
+            if (!expectedZone.equals(qb.zoneId())) {
+                if (diag != null && diag.isEmpty()) diag.append("QUOTA_ZONE_MISMATCH:").append(u.kind()).append(':').append(qb.id());
+                return null;
+            }
+            out.merge("QUOTA:" + qb.id(), 1L, Long::sum);
         }
         return Collections.unmodifiableMap(out);
     }

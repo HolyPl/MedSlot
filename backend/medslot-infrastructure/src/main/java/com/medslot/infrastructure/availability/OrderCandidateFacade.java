@@ -348,26 +348,34 @@ public final class OrderCandidateFacade {
      * 6. Tiered solve + two-layer verification (IndependentScheduleVerifier + FixedScheduleVerifier).
      */
     /**
-     * PATIENT-self facade entry (D-M04-01A §3): uses {@link IdentityService#withPatientReadOnlySnapshot},
-     * never relaxes ADMIN withReadOnlySnapshot, reads authoritative order rule bindings for expectedRevision
-     * inside the same RR snapshot, closes the PG tx, and runs the full evaluate + solve + two-layer verification.
+     * Immutable authoritative snapshot read inside a single short RR READ ONLY transaction (D-M08-01 §2.2).
+     * Allows multiple read-only branch/counterfactual solves on the EXACT same facts snapshot without
+     * holding any DB connection or persisting schedule_plan rows.
      */
-    public static SolveFacadeResult solveOrderAsPatient(
+    public record PatientAuthoritativeSnapshot(
+        ResourceSearchRequest.Request searchReq,
+        Snapshot cfg,
+        AuthorityFacts facts,
+        String factsDigest
+    ) {}
+
+    /**
+     * Stage 1 of PATIENT-self read-only evaluation: reads authoritative order rule bindings,
+     * configuration snapshot, and authority facts in a single short RR READ ONLY transaction,
+     * then immediately releases the DB connection.
+     */
+    public static PatientAuthoritativeSnapshot readPatientAuthoritativeSnapshot(
         IdentityService identity, Actor patientActor, UUID tenantId, UUID orderId, long expectedRevision,
-        Instant windowStart, Instant windowEnd, PatientConstraintInput constraints,
-        long totalBudgetMs, RoutingMode routingMode, CpSatDelegate cpSat
+        Instant windowStart, Instant windowEnd, List<ResourceSearchRequest.Substitution> allowedSubstitutions
     ) {
-        long t0 = System.nanoTime();
-        long deadlineNanos = t0 + Math.multiplyExact(Math.max(0L, totalBudgetMs), 1_000_000L);
-        Objects.requireNonNull(constraints, "constraints");
         if (expectedRevision < 1 || windowStart == null || windowEnd == null || !windowStart.isBefore(windowEnd)) {
             throw new IllegalArgumentException("invalid order revision or window");
         }
         var budgets = SearchBudgets.defaults();
         var reader = new AvailabilitySnapshotReader(new com.fasterxml.jackson.databind.ObjectMapper());
+        List<ResourceSearchRequest.Substitution> subs = allowedSubstitutions == null ? List.of() : List.copyOf(allowedSubstitutions);
 
-        record PatientSnapshotPair(ResourceSearchRequest.Request searchReq, Snapshot cfg, AuthorityFacts facts) {}
-        PatientSnapshotPair initial = identity.withPatientReadOnlySnapshot(patientActor, tenantId, orderId, ctx -> {
+        return identity.withPatientReadOnlySnapshot(patientActor, tenantId, orderId, ctx -> {
             Long currentRev = ctx.jdbc().queryForObject(
                 "SELECT max(revision) FROM exam_order_revision WHERE tenant_id = ? AND order_id = ?",
                 Long.class, tenantId, orderId);
@@ -388,14 +396,74 @@ public final class OrderCandidateFacade {
             if (items.isEmpty()) throw new IdentityService.Conflict();
 
             var req = new ResourceSearchRequest.Request(orderId, expectedRevision, items,
-                windowStart, windowEnd, constraints.allowedSubstitutions());
+                windowStart, windowEnd, subs);
             Snapshot cfg = reader.read(ctx, req, budgets);
             AuthorityFacts af = AuthorityFactsReader.readInSameSnapshot(ctx, cfg, windowStart, windowEnd, false);
-            return new PatientSnapshotPair(req, cfg, af);
+            String fDigest = computeFactsOnlyDigest(tenantId, orderId, expectedRevision, cfg, af);
+            return new PatientAuthoritativeSnapshot(req, cfg, af, fDigest);
         });
+    }
 
-        return evaluateAndSolve(tenantId, initial.searchReq(), initial.cfg(), initial.facts(),
+    /**
+     * Stage 2 of PATIENT-self read-only evaluation: pure in-memory evaluate + solve + two-layer verification
+     * against a previously captured immutable {@link PatientAuthoritativeSnapshot}. Zero DB writes/locks.
+     */
+    public static SolveFacadeResult solveOnSnapshot(
+        UUID tenantId, PatientAuthoritativeSnapshot snap, PatientConstraintInput constraints,
+        long totalBudgetMs, RoutingMode routingMode, CpSatDelegate cpSat
+    ) {
+        Objects.requireNonNull(snap, "snap");
+        Objects.requireNonNull(constraints, "constraints");
+        long t0 = System.nanoTime();
+        long deadlineNanos = t0 + Math.multiplyExact(Math.max(0L, totalBudgetMs), 1_000_000L);
+        var budgets = SearchBudgets.defaults();
+        return evaluateAndSolve(tenantId, snap.searchReq(), snap.cfg(), snap.facts(),
             ProjectionStats.C_PATH, constraints, budgets, t0, deadlineNanos, routingMode, cpSat, null);
+    }
+
+    private static String computeFactsOnlyDigest(UUID tenantId, UUID orderId, long revision, Snapshot cfg, AuthorityFacts af) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            StringBuilder sb = new StringBuilder("FACTS_V1|");
+            sb.append(tenantId).append('|').append(orderId).append('|').append(revision).append('|');
+            sb.append(cfg.asOf()).append('|').append(af.occupancyDayVersions().size()).append('|');
+            af.occupancyDayVersions().entrySet().stream()
+                .sorted(Map.Entry.comparingByKey(OccupancyDayKey.ORDER))
+                .forEach(e -> sb.append(e.getKey().subjectKind()).append(':').append(e.getKey().subjectId())
+                    .append(':').append(e.getKey().utcDay()).append('=').append(e.getValue()).append(';'));
+            af.stockBalances().stream()
+                .sorted(Comparator.comparing(b -> b.consumableId().toString()))
+                .forEach(b -> sb.append("S:").append(b.consumableId()).append('=').append(b.version()).append(';'));
+            af.quotaBalances().stream()
+                .sorted(Comparator.comparing(b -> b.bucketId().toString()))
+                .forEach(b -> sb.append("Q:").append(b.bucketId()).append('=').append(b.usageVersion()).append(';'));
+            byte[] h = md.digest(sb.toString().getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(64);
+            for (byte b : h) {
+                hex.append(Character.forDigit((b >>> 4) & 0xF, 16));
+                hex.append(Character.forDigit(b & 0xF, 16));
+            }
+            return hex.toString();
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * PATIENT-self facade entry (D-M04-01A §3): uses {@link IdentityService#withPatientReadOnlySnapshot},
+     * never relaxes ADMIN withReadOnlySnapshot, reads authoritative order rule bindings for expectedRevision
+     * inside the same RR snapshot, closes the PG tx, and runs the full evaluate + solve + two-layer verification.
+     */
+    public static SolveFacadeResult solveOrderAsPatient(
+        IdentityService identity, Actor patientActor, UUID tenantId, UUID orderId, long expectedRevision,
+        Instant windowStart, Instant windowEnd, PatientConstraintInput constraints,
+        long totalBudgetMs, RoutingMode routingMode, CpSatDelegate cpSat
+    ) {
+        Objects.requireNonNull(constraints, "constraints");
+        PatientAuthoritativeSnapshot snap = readPatientAuthoritativeSnapshot(
+            identity, patientActor, tenantId, orderId, expectedRevision,
+            windowStart, windowEnd, constraints.allowedSubstitutions());
+        return solveOnSnapshot(tenantId, snap, constraints, totalBudgetMs, routingMode, cpSat);
     }
 
     /**

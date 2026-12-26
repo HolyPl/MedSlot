@@ -215,19 +215,38 @@ public final class RawFactRecoveryVerifier {
                 }
 
                 // Recompute exact stock & quota demands from raw facts (NEVER trusting opt.quantityDemands()!)
+                if (rule.policy() == null || rule.policy().zoneId() == null) {
+                    return VerificationResult.fail("RAW_MISSING_POLICY_ZONE:" + t.taskId());
+                }
+                String expectedZone = rule.policy().zoneId();
+                LocalDate bizDay = propStart.atZone(java.time.ZoneId.of(expectedZone)).toLocalDate();
                 for (var cn : rule.consumableNeeds()) {
                     if (cn.quantity() <= 0) continue;
                     if (!facts.stockAvailableB().containsKey(cn.consumableId())) {
                         return VerificationResult.fail("RAW_MISSING_STOCK_BUCKET:" + cn.consumableId());
                     }
                     bucketUsage.merge("STOCK:" + cn.consumableId(), (long) cn.quantity(), Long::sum);
-                    var cqb = facts.quotaBucketsByKey().get(new QuotaKey(QuotaResourceKind.CONSUMABLE, cn.consumableId(), localDay));
-                    if (cqb != null) bucketUsage.merge("QUOTA:" + cqb.id(), (long) cn.quantity(), Long::sum);
+                    var cqb = facts.quotaBucketsByKey().get(new QuotaKey(QuotaResourceKind.CONSUMABLE, cn.consumableId(), bizDay));
+                    if (cqb == null) {
+                        return VerificationResult.fail("RAW_MISSING_QUOTA_BUCKET:CONSUMABLE:" + cn.consumableId() + ":" + bizDay);
+                    }
+                    if (!expectedZone.equals(cqb.zoneId())) {
+                        return VerificationResult.fail("RAW_QUOTA_ZONE_MISMATCH:CONSUMABLE:" + cqb.id());
+                    }
+                    bucketUsage.merge("QUOTA:" + cqb.id(), (long) cn.quantity(), Long::sum);
                 }
+                var seenParents = new HashSet<String>();
                 for (var ub : meta.unitBindings()) {
-                    var qk = new QuotaKey(QuotaResourceKind.valueOf(ub.resourceKind()), ub.parentId(), localDay);
+                    if (!seenParents.add(ub.resourceKind() + ":" + ub.parentId())) continue;
+                    var qk = new QuotaKey(QuotaResourceKind.valueOf(ub.resourceKind()), ub.parentId(), bizDay);
                     var qb = facts.quotaBucketsByKey().get(qk);
-                    if (qb != null) bucketUsage.merge("QUOTA:" + qb.id(), 1L, Long::sum);
+                    if (qb == null) {
+                        return VerificationResult.fail("RAW_MISSING_QUOTA_BUCKET:" + ub.resourceKind() + ":" + ub.parentId() + ":" + bizDay);
+                    }
+                    if (!expectedZone.equals(qb.zoneId())) {
+                        return VerificationResult.fail("RAW_QUOTA_ZONE_MISMATCH:" + ub.resourceKind() + ":" + qb.id());
+                    }
+                    bucketUsage.merge("QUOTA:" + qb.id(), 1L, Long::sum);
                 }
 
                 // Recompute shift, changed patients, soft penalty, and same-day service interval from scratch!

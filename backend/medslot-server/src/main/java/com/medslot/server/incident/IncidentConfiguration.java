@@ -5,7 +5,10 @@ import com.medslot.infrastructure.identity.IdentityService;
 import com.medslot.infrastructure.incident.IncidentMqPipeline;
 import com.medslot.infrastructure.incident.IncidentRecoveryAnalyzer;
 import com.medslot.infrastructure.incident.IncidentService;
+import com.medslot.infrastructure.incident.RecoveryAuthorizationService;
+import com.medslot.infrastructure.incident.RecoveryCaseService;
 import com.medslot.infrastructure.incident.RecoveryPlanService;
+import com.medslot.infrastructure.incident.RecoveryPublishService;
 import com.medslot.infrastructure.outbox.TransactionalOutbox;
 import com.rabbitmq.client.ConnectionFactory;
 import java.util.concurrent.Executors;
@@ -50,6 +53,21 @@ public class IncidentConfiguration {
         return new RecoveryPlanService(identity.dataSource(), identity, new TransactionalOutbox(identity.dataSource()));
     }
 
+    @Bean
+    public RecoveryAuthorizationService recoveryAuthorizationService(IdentityService identity) {
+        return new RecoveryAuthorizationService(identity.dataSource(), identity);
+    }
+
+    @Bean
+    public RecoveryPublishService recoveryPublishService(IdentityService identity) {
+        return new RecoveryPublishService(identity.dataSource(), identity, new TransactionalOutbox(identity.dataSource()));
+    }
+
+    @Bean
+    public RecoveryCaseService recoveryCaseService(IdentityService identity) {
+        return new RecoveryCaseService(identity.dataSource(), identity, new TransactionalOutbox(identity.dataSource()));
+    }
+
     @Bean(destroyMethod = "close")
     public IncidentMqPipeline incidentMqPipeline(
         IdentityService identity,
@@ -74,16 +92,18 @@ public class IncidentConfiguration {
     public IncidentBackgroundWorker incidentBackgroundWorker(
         IncidentRecoveryAnalyzer analyzer,
         RecoveryPlanService recoveryPlanService,
+        RecoveryCaseService recoveryCaseService,
         IncidentMqPipeline mqPipeline,
         @Value("${medslot.incident.worker-poll-ms:3000}") long pollMs,
         @Value("${medslot.incident.mq-enabled:false}") boolean mqEnabled
     ) {
-        return new IncidentBackgroundWorker(analyzer, recoveryPlanService, mqPipeline, pollMs, mqEnabled);
+        return new IncidentBackgroundWorker(analyzer, recoveryPlanService, recoveryCaseService, mqPipeline, pollMs, mqEnabled);
     }
 
     public static final class IncidentBackgroundWorker implements SmartLifecycle {
         private final IncidentRecoveryAnalyzer analyzer;
         private final RecoveryPlanService recoveryPlanService;
+        private final RecoveryCaseService recoveryCaseService;
         private final IncidentMqPipeline mqPipeline;
         private final long pollMs;
         private final boolean mqEnabled;
@@ -92,12 +112,15 @@ public class IncidentConfiguration {
         private final AtomicLong completed = new AtomicLong();
         private final AtomicLong mqPublished = new AtomicLong();
         private final AtomicLong mqConsumed = new AtomicLong();
+        private final AtomicLong expiredReviewsSwept = new AtomicLong();
         private volatile ScheduledExecutorService executor;
 
         public IncidentBackgroundWorker(IncidentRecoveryAnalyzer analyzer, RecoveryPlanService recoveryPlanService,
+                                        RecoveryCaseService recoveryCaseService,
                                         IncidentMqPipeline mqPipeline, long pollMs, boolean mqEnabled) {
             this.analyzer = analyzer;
             this.recoveryPlanService = recoveryPlanService;
+            this.recoveryCaseService = recoveryCaseService;
             this.mqPipeline = mqPipeline;
             this.pollMs = Math.max(200L, pollMs);
             this.mqEnabled = mqEnabled;
@@ -128,6 +151,10 @@ public class IncidentConfiguration {
                 if (recoveryPlanService != null) {
                     recoveryPlanService.runOneSolveTick();
                 }
+                if (recoveryCaseService != null) {
+                    int swept = recoveryCaseService.sweepUnattendedExpiredReviews();
+                    if (swept > 0) expiredReviewsSwept.addAndGet(swept);
+                }
                 ticks.incrementAndGet();
                 completed.addAndGet(sum.completed());
             } catch (Exception ex) {
@@ -141,6 +168,7 @@ public class IncidentConfiguration {
         public long completed() { return completed.get(); }
         public long mqPublished() { return mqPublished.get(); }
         public long mqConsumed() { return mqConsumed.get(); }
+        public long expiredReviewsSwept() { return expiredReviewsSwept.get(); }
 
         public void stopAndAwait() {
             running.set(false);

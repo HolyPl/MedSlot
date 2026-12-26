@@ -151,7 +151,19 @@ public final class SchedulePlanService {
             constraints, RoutingMode.AUTO);
     }
 
-    public GeneratePlansResult generatePlans(
+    public record PreparedPlansBatch(
+        SolveFacadeResult solved,
+        List<PlanToPersist> plansToPersist,
+        String constraintsJson,
+        List<String> limitations,
+        GeneratePlansResult nonFeasibleResult
+    ) {}
+
+    /**
+     * D-M08-03 §3: Runs authoritative read-only solving and builds v3 TrustedCandidatePlans OUTSIDE any write lock.
+     * Callers may then atomically persist the plans inside their own root withPatientHoldTransaction via persistPreparedPlansInTx.
+     */
+    public PreparedPlansBatch solvePlansOutsideTx(
         Actor patientActor, UUID tenantId, UUID orderId, long expectedRevision,
         Instant windowStart, Instant windowEnd, PatientConstraintInput constraints, RoutingMode routingMode
     ) {
@@ -190,7 +202,6 @@ public final class SchedulePlanService {
             limitations.add("DEGRADED:" + solved.tiered().degradeReason());
         }
 
-        // No verified candidates -> return status & limitations WITHOUT superseding any existing group!
         if (solved.completenessError() != null
             || solved.tiered().report().status() != SolveStatus.FEASIBLE
             || solved.verifiedCandidates().isEmpty()) {
@@ -199,13 +210,13 @@ public final class SchedulePlanService {
                 : (solved.domainTruncated() && solved.tiered().report().status() == SolveStatus.INFEASIBLE_IN_CANDIDATE_DOMAIN
                     ? "LIMITED"
                     : solved.tiered().report().status().name());
-            return new GeneratePlansResult(
-                null, orderId, solved.orderRevision(), "AUTHORITATIVE_SNAPSHOT", statusStr,
-                solved.tiered().selectedPath(), solved.tiered().degraded(), solved.domainTruncated(),
-                limitations, List.of());
+            return new PreparedPlansBatch(solved, List.of(), null, List.copyOf(limitations),
+                new GeneratePlansResult(
+                    null, orderId, solved.orderRevision(), "AUTHORITATIVE_SNAPSHOT", statusStr,
+                    solved.tiered().selectedPath(), solved.tiered().degraded(), solved.domainTruncated(),
+                    List.copyOf(limitations), List.of()));
         }
 
-        // Build v3 TrustedCandidatePlans outside write lock, then persist atomically in ONE short root write tx (§7.1)
         var plansToPersist = new ArrayList<PlanToPersist>(solved.verifiedCandidates().size());
         for (VerifiedCandidate vc : solved.verifiedCandidates()) {
             TrustedCandidatePlan tcp = solved.selectPlan(vc, patientActor.id(), PLAN_TTL);
@@ -213,68 +224,87 @@ public final class SchedulePlanService {
             String planDigest = IdentityService.digest(canonicalJson);
             plansToPersist.add(new PlanToPersist(vc, tcp, canonicalJson, planDigest));
         }
-
         String constraintsJson = serializeConstraintsSafe(constraints);
+        return new PreparedPlansBatch(solved, List.copyOf(plansToPersist), constraintsJson, List.copyOf(limitations), null);
+    }
+
+    /**
+     * D-M08-03 §3: Same-transaction persistence of v3 BOOKING schedule_plans (superseding old VERIFIED/BOOKING rows).
+     * Must be called inside caller's root identity.withPatientHoldTransaction.
+     */
+    public GeneratePlansResult persistPreparedPlansInTx(
+        JdbcTemplate txJdbc, IdentityService.Self self, Actor patientActor,
+        UUID tenantId, UUID orderId, long expectedRevision, PreparedPlansBatch batch
+    ) {
+        if (batch.nonFeasibleResult() != null) return batch.nonFeasibleResult();
+        SolveFacadeResult solved = batch.solved();
         UUID groupId = UUID.randomUUID();
         var expectations = solved.snapshot().bindings().stream()
             .map(rb -> new OrderRuleExpectation(rb.itemId(), rb.ruleRef(), rb.ruleDigest()))
             .toList();
 
-        List<PlanCandidateView> persistedViews;
+        var order = identity.checkOrderRulesInTx(patientActor, orderId, expectedRevision, expectations);
+        if (!order.patientId().equals(self.patientId())) {
+            throw new HoldException(ErrorCode.UNAUTHORIZED, "order does not belong to patient");
+        }
+
+        Integer activeHolds = txJdbc.queryForObject(
+            "SELECT count(*) FROM booking_hold WHERE tenant_id = ? AND order_id = ? AND (state = 'HELD' OR (state = 'CONFIRMED' AND commitment_ended_at IS NULL))",
+            Integer.class, tenantId, orderId);
+        if (activeHolds != null && activeHolds > 0) {
+            throw new HoldException(ErrorCode.CONFLICT, "order already has an active or confirmed hold");
+        }
+
+        Instant dbNow = CanonicalHoldPlan.truncateToMicros(
+            txJdbc.queryForObject("SELECT clock_timestamp()", OffsetDateTime.class).toInstant());
+        Instant planExpiresAt = CanonicalHoldPlan.truncateToMicros(solved.asOf().plus(PLAN_TTL));
+        if (!planExpiresAt.isAfter(dbNow)) {
+            throw new HoldException(ErrorCode.PLAN_EXPIRED, "snapshot already exceeded 300s plan TTL before registration");
+        }
+
+        txJdbc.update("""
+            UPDATE schedule_plan
+            SET state = 'SUPERSEDED'
+            WHERE tenant_id = ? AND order_id = ? AND state = 'VERIFIED' AND purpose = 'BOOKING'
+            """, tenantId, orderId);
+
+        var nowOdt = OffsetDateTime.ofInstant(dbNow, ZoneOffset.UTC);
+        var expOdt = OffsetDateTime.ofInstant(planExpiresAt, ZoneOffset.UTC);
+        var views = new ArrayList<PlanCandidateView>(batch.plansToPersist().size());
+
+        for (PlanToPersist p : batch.plansToPersist()) {
+            txJdbc.update("""
+                INSERT INTO schedule_plan(
+                    tenant_id, id, owner_principal_id, patient_id, order_id, order_revision,
+                    group_id, rank, plan_digest, format_version, canonical_plan, constraints,
+                    snapshot_digest, domain_id, created_at, expires_at, state, selected_hold_id)
+                VALUES (?,?,?,?,?,?,?,?,?,3,?::jsonb,?::jsonb,?,?,?,?,'VERIFIED',NULL)
+                """,
+                tenantId, p.tcp().planId(), self.principalId(), self.patientId(), orderId, expectedRevision,
+                groupId, p.vc().rank(), p.planDigest(), p.canonicalJson(), batch.constraintsJson(),
+                solved.snapshotDigest(), solved.domainId(), nowOdt, expOdt);
+
+            views.add(toCandidateView(p.vc(), p.tcp(), p.planDigest(), planExpiresAt));
+        }
+
+        return new GeneratePlansResult(
+            groupId, orderId, expectedRevision, "AUTHORITATIVE_SNAPSHOT", "FEASIBLE",
+            solved.tiered().selectedPath(), solved.tiered().degraded(), solved.domainTruncated(),
+            batch.limitations(), List.copyOf(views));
+    }
+
+    public GeneratePlansResult generatePlans(
+        Actor patientActor, UUID tenantId, UUID orderId, long expectedRevision,
+        Instant windowStart, Instant windowEnd, PatientConstraintInput constraints, RoutingMode routingMode
+    ) {
+        PreparedPlansBatch batch = solvePlansOutsideTx(
+            patientActor, tenantId, orderId, expectedRevision, windowStart, windowEnd, constraints, routingMode);
+        if (batch.nonFeasibleResult() != null) {
+            return batch.nonFeasibleResult();
+        }
         try {
-            persistedViews = identity.withPatientHoldTransaction(patientActor, tenantId, ctx -> {
-                var txJdbc = ctx.jdbc();
-                var self = ctx.identity();
-
-                // Re-verify order ownership, revision, and latest rule bindings under lock
-                var order = identity.checkOrderRulesInTx(patientActor, orderId, expectedRevision, expectations);
-                if (!order.patientId().equals(self.patientId())) {
-                    throw new HoldException(ErrorCode.UNAUTHORIZED, "order does not belong to patient");
-                }
-
-                // If order already has an active HELD or non-cancelled CONFIRMED hold, refuse to register new group (§7.1, D-M04-02 §5)
-                Integer activeHolds = txJdbc.queryForObject(
-                    "SELECT count(*) FROM booking_hold WHERE tenant_id = ? AND order_id = ? AND (state = 'HELD' OR (state = 'CONFIRMED' AND commitment_ended_at IS NULL))",
-                    Integer.class, tenantId, orderId);
-                if (activeHolds != null && activeHolds > 0) {
-                    throw new HoldException(ErrorCode.CONFLICT, "order already has an active or confirmed hold");
-                }
-
-                // Check DB clock: never extend Plan expiry beyond snapshot asOf + 300s (§7.1)
-                Instant dbNow = CanonicalHoldPlan.truncateToMicros(
-                    txJdbc.queryForObject("SELECT clock_timestamp()", OffsetDateTime.class).toInstant());
-                Instant planExpiresAt = CanonicalHoldPlan.truncateToMicros(solved.asOf().plus(PLAN_TTL));
-                if (!planExpiresAt.isAfter(dbNow)) {
-                    throw new HoldException(ErrorCode.PLAN_EXPIRED, "snapshot already exceeded 300s plan TTL before registration");
-                }
-
-                // Supersede previous VERIFIED group for this order atomically in the same tx
-                txJdbc.update("""
-                    UPDATE schedule_plan
-                    SET state = 'SUPERSEDED'
-                    WHERE tenant_id = ? AND order_id = ? AND state = 'VERIFIED' AND purpose = 'BOOKING'
-                    """, tenantId, orderId);
-
-                var nowOdt = OffsetDateTime.ofInstant(dbNow, ZoneOffset.UTC);
-                var expOdt = OffsetDateTime.ofInstant(planExpiresAt, ZoneOffset.UTC);
-                var views = new ArrayList<PlanCandidateView>(plansToPersist.size());
-
-                for (PlanToPersist p : plansToPersist) {
-                    txJdbc.update("""
-                        INSERT INTO schedule_plan(
-                            tenant_id, id, owner_principal_id, patient_id, order_id, order_revision,
-                            group_id, rank, plan_digest, format_version, canonical_plan, constraints,
-                            snapshot_digest, domain_id, created_at, expires_at, state, selected_hold_id)
-                        VALUES (?,?,?,?,?,?,?,?,?,3,?::jsonb,?::jsonb,?,?,?,?,'VERIFIED',NULL)
-                        """,
-                        tenantId, p.tcp().planId(), self.principalId(), self.patientId(), orderId, expectedRevision,
-                        groupId, p.vc().rank(), p.planDigest(), p.canonicalJson(), constraintsJson,
-                        solved.snapshotDigest(), solved.domainId(), nowOdt, expOdt);
-
-                    views.add(toCandidateView(p.vc(), p.tcp(), p.planDigest(), planExpiresAt));
-                }
-                return List.copyOf(views);
-            });
+            return identity.withPatientHoldTransaction(patientActor, tenantId, ctx ->
+                persistPreparedPlansInTx(ctx.jdbc(), ctx.identity(), patientActor, tenantId, orderId, expectedRevision, batch));
         } catch (IdentityService.Denied d) {
             throw new HoldException(ErrorCode.UNAUTHORIZED, "patient authorization failed during plan registration", d);
         } catch (IdentityService.NotFound nf) {
@@ -282,11 +312,6 @@ public final class SchedulePlanService {
         } catch (IdentityService.Conflict c) {
             throw new HoldException(ErrorCode.STALE, "order or rule changed during plan registration", c);
         }
-
-        return new GeneratePlansResult(
-            groupId, orderId, expectedRevision, "AUTHORITATIVE_SNAPSHOT", "FEASIBLE",
-            solved.tiered().selectedPath(), solved.tiered().degraded(), solved.domainTruncated(),
-            limitations, persistedViews);
     }
 
     public HoldResult createHold(Actor patientActor, UUID tenantId, HoldCommand command) {
@@ -468,7 +493,7 @@ public final class SchedulePlanService {
     }
 
     private record ExpiredRef(UUID holdId, long version) {}
-    private record PlanToPersist(VerifiedCandidate vc, TrustedCandidatePlan tcp, String canonicalJson, String planDigest) {}
+    public record PlanToPersist(VerifiedCandidate vc, TrustedCandidatePlan tcp, String canonicalJson, String planDigest) {}
 
     private static PlanCandidateView toCandidateView(VerifiedCandidate vc, TrustedCandidatePlan tcp,
                                                      String planDigest, Instant expiresAt) {

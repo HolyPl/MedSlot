@@ -154,6 +154,20 @@ public class IdentityConfiguration {
     // D-M07-02: Recovery suggestion generation & comparison (OPERATOR only; zero booking mutation).
     .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/tenants/*/incidents/*/recovery-plans").hasRole("OPERATOR")
     .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/tenants/*/incidents/*/recovery-plans/*").hasRole("OPERATOR")
+    // D-M07-03A: Recovery review & dual-operator approval (OPERATOR) and independent patient consent (PATIENT).
+    .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/tenants/*/recovery-reviews").hasRole("OPERATOR")
+    .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/tenants/*/recovery-reviews").hasRole("OPERATOR")
+    .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/tenants/*/recovery-reviews/*").hasRole("OPERATOR")
+    .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/tenants/*/recovery-reviews/*/decisions").hasRole("OPERATOR")
+    .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/tenants/*/me/recovery-consents").hasRole("PATIENT")
+    .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/tenants/*/me/recovery-consents/*").hasRole("PATIENT")
+    .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/tenants/*/me/recovery-consents/*/decisions").hasRole("PATIENT")
+    // D-M07-03B: Multi-appointment atomic recovery publish, manual cases, and explicit incident resolution (OPERATOR only).
+    .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/tenants/*/recovery-reviews/*/commit").hasRole("OPERATOR")
+    .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/tenants/*/recovery-cases").hasRole("OPERATOR")
+    .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/tenants/*/recovery-cases/*").hasRole("OPERATOR")
+    .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/tenants/*/recovery-cases/*/actions").hasRole("OPERATOR")
+    .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/tenants/*/incidents/*/resolve").hasRole("OPERATOR")
     .anyRequest().hasRole("ADMIN"))
    .exceptionHandling(e->e.authenticationEntryPoint((q,r,x)->r.sendError(401)).accessDeniedHandler((q,r,x)->r.sendError(403)))
    .addFilterBefore(new OncePerRequestFilter() {

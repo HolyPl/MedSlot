@@ -290,6 +290,93 @@ class DatabaseMigrationIT {
             assertThrows(org.springframework.dao.DataIntegrityViolationException.class,()->jdbc.update("INSERT INTO "+schema+".exam_room(id,tenant_id,department_id,code,name) VALUES (?,?,?,?,?)",UUID.randomUUID(),tenantId,departmentId,"ct-room","Duplicate"));
         } finally {jdbc.execute("DROP SCHEMA IF EXISTS "+schema+" CASCADE");}
     }
+    @Test void v53ToV54BookingExecutionUpgradePreservesReadOnlyRowsAndEnforcesImmutableBindings() {
+        var ds = DatabaseMigrations.environmentDataSource();
+        var jdbc = new JdbcTemplate(ds);
+        var schema = "agent_v54_upg_" + UUID.randomUUID().toString().replace("-", "");
+        try {
+            Flyway.configure().dataSource(ds).schemas(schema).defaultSchema(schema)
+                .locations("classpath:db/migration", "classpath:db/outbox").target("53").cleanDisabled(true).load().migrate();
+            UUID tenant = UUID.randomUUID(), principal = UUID.randomUUID(), patient = UUID.randomUUID(),
+                order = UUID.randomUUID(), sess = UUID.randomUUID(), roRun = UUID.randomUUID();
+            jdbc.update("INSERT INTO " + schema + ".tenant(id,tenant_key,name) VALUES (?,'v54-upg','V54 Upgrade')", tenant);
+            jdbc.update("INSERT INTO " + schema + ".principal(id,tenant_id,username,password_hash) VALUES (?,?,'p1','unused')", principal, tenant);
+            jdbc.update("INSERT INTO " + schema + ".patient(id,tenant_id,code,name) VALUES (?,?,'pat1','Pat 1')", patient, tenant);
+            jdbc.update("INSERT INTO " + schema + ".exam_order(tenant_id,id,patient_id,created_by) VALUES (?,?,?,?)", tenant, order, patient, principal);
+            jdbc.update("INSERT INTO " + schema + ".agent_session(tenant_id,id,principal_id,patient_id) VALUES (?,?,?,?)", tenant, sess, principal, patient);
+            jdbc.update("INSERT INTO " + schema + ".agent_run(tenant_id,id,session_id,principal_id,patient_id,order_id,order_revision,phase,budget) VALUES (?,?,?,?,?,?,1,'TRIAL_READY','{}'::jsonb)",
+                tenant, roRun, sess, principal, patient, order);
+            jdbc.update("INSERT INTO " + schema + ".agent_tool_execution(tenant_id,run_id,action_id,operation_key,tool_name,input_digest,ir_version,context_digest,status,fence) VALUES (?,?,?,?,?,?,?,?,?,1)",
+                tenant, roRun, "ro-act-1", "a".repeat(64), "evaluate_read_only", "b".repeat(64), 1L, "c".repeat(64), "VERIFIED");
+
+            // Upgrade V53 -> V54
+            var upgrade = DatabaseMigrations.configure(ds, schema);
+            assertEquals(upgrade.info().pending().length, upgrade.migrate().migrationsExecuted);
+
+            // Existing V53 READ_ONLY row preserved with run_kind='READ_ONLY' and NULL booking_key
+            assertEquals("READ_ONLY", jdbc.queryForObject("SELECT run_kind FROM " + schema + ".agent_run WHERE tenant_id=? AND id=?", String.class, tenant, roRun));
+            assertNull(jdbc.queryForObject("SELECT booking_key FROM " + schema + ".agent_tool_execution WHERE tenant_id=? AND run_id=? AND action_id='ro-act-1'", UUID.class, tenant, roRun));
+
+            // New BOOKING_EXECUTION run referencing source roRun
+            UUID execRun = UUID.randomUUID();
+            jdbc.update("""
+                INSERT INTO %s.agent_run(tenant_id,id,session_id,principal_id,patient_id,order_id,order_revision,
+                    phase,budget,run_kind,source_run_id,booking_stage,stage_version)
+                VALUES (?,?,?,?,?,?,1,'WAITING_USER','{}'::jsonb,'BOOKING_EXECUTION',?,'WAIT_HOLD_AUTH',1)
+                """.formatted(schema), tenant, execRun, sess, principal, patient, order, roRun);
+
+            // Reject evaluate_read_only with non-null booking_key, and reject CREATE_HOLD with null booking_key
+            assertThrows(org.springframework.dao.DataIntegrityViolationException.class, () ->
+                jdbc.update("INSERT INTO " + schema + ".agent_tool_execution(tenant_id,run_id,action_id,operation_key,tool_name,input_digest,ir_version,context_digest,status,fence,booking_key) VALUES (?,?,?,?,?,?,?,?,?,1,?)",
+                    tenant, execRun, "bad-ro", "d".repeat(64), "evaluate_read_only", "b".repeat(64), 1L, "c".repeat(64), "INTENT", UUID.randomUUID()));
+            assertThrows(org.springframework.dao.DataIntegrityViolationException.class, () ->
+                jdbc.update("INSERT INTO " + schema + ".agent_tool_execution(tenant_id,run_id,action_id,operation_key,tool_name,input_digest,ir_version,context_digest,status,fence,booking_key) VALUES (?,?,?,?,?,?,?,?,?,1,NULL)",
+                    tenant, execRun, "bad-wr", "e".repeat(64), "CREATE_HOLD", "b".repeat(64), 1L, "c".repeat(64), "INTENT"));
+
+            // Insert valid PREPARE_BOOKING tool + action and verify binding immutability trigger
+            String opKey = "f".repeat(64);
+            jdbc.update("INSERT INTO " + schema + ".agent_tool_execution(tenant_id,run_id,action_id,operation_key,tool_name,input_digest,ir_version,context_digest,status,fence) VALUES (?,?,?,?,?,?,?,?,?,1)",
+                tenant, execRun, "prep-1", opKey, "PREPARE_BOOKING", "b".repeat(64), 1L, "c".repeat(64), "INTENT");
+            jdbc.update("""
+                INSERT INTO %s.agent_booking_action(
+                    tenant_id,run_id,action_id,stage_version,source_run_id,principal_id,patient_id,order_id,order_revision,
+                    action_type,command_id,request_digest,binding_digest,view_digest,expires_at,status,operation_key)
+                VALUES (?,?,?,1,?,?,?,?,1,'PREPARE_BOOKING','cmd-1',?,?,?,clock_timestamp()+interval '5 minutes','AUTHORIZED',?)
+                """.formatted(schema), tenant, execRun, "prep-1", roRun, principal, patient, order,
+                "1".repeat(64), "2".repeat(64), "3".repeat(64), opKey);
+
+            // Immutable binding update MUST be rejected
+            assertThrows(org.springframework.dao.DataIntegrityViolationException.class, () ->
+                jdbc.update("UPDATE " + schema + ".agent_booking_action SET binding_digest=? WHERE tenant_id=? AND run_id=? AND action_id='prep-1'",
+                    "9".repeat(64), tenant, execRun));
+            // Delete MUST be rejected
+            assertThrows(org.springframework.dao.DataIntegrityViolationException.class, () ->
+                jdbc.update("DELETE FROM " + schema + ".agent_booking_action WHERE tenant_id=? AND run_id=? AND action_id='prep-1'",
+                    tenant, execRun));
+            // Allowed status transition CONSUMED + consumed_at succeeds
+            assertEquals(1, jdbc.update("UPDATE " + schema + ".agent_booking_action SET status='CONSUMED',consumed_at=clock_timestamp(),result_ref='grp-1' WHERE tenant_id=? AND run_id=? AND action_id='prep-1'",
+                tenant, execRun));
+
+            // V55 verification: auth_session.session_ref auto-populated, business_attempts bounded 0..3 & monotonic
+            UUID sRef = UUID.randomUUID();
+            jdbc.update("INSERT INTO " + schema + ".auth_session(token_hash,tenant_id,principal_id,expires_at) VALUES (?,?,?,clock_timestamp()+interval '1 hour')",
+                "a".repeat(64), tenant, principal);
+            UUID genRef = jdbc.queryForObject("SELECT session_ref FROM " + schema + ".auth_session WHERE token_hash=?",
+                UUID.class, "a".repeat(64));
+            assertNotNull(genRef);
+            assertEquals(1, jdbc.update("UPDATE " + schema + ".agent_booking_action SET business_attempts=1 WHERE tenant_id=? AND run_id=? AND action_id='prep-1'",
+                tenant, execRun));
+            assertThrows(org.springframework.dao.DataIntegrityViolationException.class, () ->
+                jdbc.update("UPDATE " + schema + ".agent_booking_action SET business_attempts=0 WHERE tenant_id=? AND run_id=? AND action_id='prep-1'",
+                    tenant, execRun));
+            assertThrows(org.springframework.dao.DataIntegrityViolationException.class, () ->
+                jdbc.update("UPDATE " + schema + ".agent_booking_action SET auth_session_ref=? WHERE tenant_id=? AND run_id=? AND action_id='prep-1'",
+                    sRef, tenant, execRun));
+        } finally {
+            jdbc.execute("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
+        }
+    }
+
     @Test void wrongPasswordDoesNotConnect() {
         var ds = DatabaseMigrations.environmentDataSource();
         ds.setPassword(UUID.randomUUID().toString());

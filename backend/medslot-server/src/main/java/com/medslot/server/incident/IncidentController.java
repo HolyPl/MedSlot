@@ -3,6 +3,8 @@ package com.medslot.server.incident;
 import com.medslot.infrastructure.identity.IdentityService.Actor;
 import com.medslot.infrastructure.incident.IncidentService;
 import com.medslot.infrastructure.incident.IncidentService.*;
+import com.medslot.infrastructure.incident.RecoveryCaseService;
+import com.medslot.infrastructure.incident.RecoveryCaseService.*;
 import com.medslot.infrastructure.incident.RecoveryPlanService;
 import com.medslot.infrastructure.incident.RecoveryPlanService.*;
 import io.swagger.v3.oas.annotations.Operation;
@@ -33,11 +35,16 @@ public final class IncidentController {
 
     private final IncidentService incidentService;
     private final RecoveryPlanService recoveryPlanService;
+    private final RecoveryCaseService recoveryCaseService;
 
-    public IncidentController(IncidentService incidentService, RecoveryPlanService recoveryPlanService) {
+    public IncidentController(IncidentService incidentService, RecoveryPlanService recoveryPlanService,
+                              RecoveryCaseService recoveryCaseService) {
         this.incidentService = incidentService;
         this.recoveryPlanService = recoveryPlanService;
+        this.recoveryCaseService = recoveryCaseService;
     }
+
+    public record ResolveIncidentRequest(long expectedFactVersion, long expectedGeneration) {}
 
     public record GenerateRecoveryPlansRequest(long expectedGeneration) {}
 
@@ -151,6 +158,22 @@ public final class IncidentController {
     ) {
         Actor actor = (Actor) auth.getPrincipal();
         return ResponseEntity.ok(recoveryPlanService.getRecoveryPlans(actor, tenantId, incidentId, jobId));
+    }
+
+    @PostMapping("/{incidentId}/resolve")
+    @Operation(summary = "Explicitly resolve an incident after verifying all impacted tasks and resource recovery",
+        description = "OPERATOR only. Never auto-unblocks equipment/staff; requires all impacted tasks resolved or accepted handoff.")
+    public ResponseEntity<ResolveIncidentResult> resolveIncident(
+        Authentication auth,
+        @PathVariable UUID tenantId,
+        @PathVariable UUID incidentId,
+        @RequestHeader(name = "Idempotency-Key") UUID idempotencyKey,
+        @RequestBody ResolveIncidentRequest req
+    ) {
+        Actor actor = (Actor) auth.getPrincipal();
+        var res = recoveryCaseService.resolveIncident(actor, tenantId, incidentId, idempotencyKey,
+            new ResolveIncidentCommand(req.expectedFactVersion(), req.expectedGeneration()));
+        return ResponseEntity.status(res.httpStatus()).body(res);
     }
 
     @ExceptionHandler(IncidentException.class)

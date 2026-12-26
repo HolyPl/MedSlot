@@ -280,6 +280,30 @@ public final class InternalBookingHoldService {
     }
 
     /**
+     * D-M08-03 §4: Same-transaction authoritative Hold creation kernel for isolated Agent booking execution.
+     * Shares 100% of normal patient BOOKING path (waitlistMode=false, explicitExpiresAt=null): C1 locking,
+     * schedule_plan v3 FOR UPDATE + VERIFIED -> SELECTED, balance conditional updates, GiST exclusion,
+     * 2-hold cap, operation_receipt, DurableTimer, and UnitDayPlanChanged.
+     */
+    public HoldResult createPatientHoldInTx(
+        JdbcTemplate jdbc, IdentityService.Self self, Actor actor, UUID tenantId,
+        HoldCommand command, TrustedCandidatePlan plan, FaultHook hook
+    ) {
+        if (plan == null || !plan.tenantId().equals(tenantId) || !plan.planId().equals(command.planId())) {
+            throw new HoldException(ErrorCode.INVALID_INPUT, "plan scope mismatch");
+        }
+        String canonicalJson = CanonicalHoldPlan.canonicalJson(plan);
+        String computedDigest = IdentityService.digest(canonicalJson);
+        if (!computedDigest.equals(command.planDigest())) {
+            throw new HoldException(ErrorCode.CONFLICT, "plan digest mismatch");
+        }
+        String reqDigestV2 = CanonicalHoldPlan.requestDigest(tenantId, self.principalId(), command.planId(), command.planDigest());
+        String reqDigestV1 = CanonicalHoldPlan.requestDigestV1(tenantId, self.principalId(), command.planId(), command.planDigest());
+        return createHoldCoreInTx(jdbc, self, actor, tenantId, command, plan, canonicalJson,
+            computedDigest, reqDigestV2, reqDigestV1, hook == null ? p -> {} : hook, false, null);
+    }
+
+    /**
      * D-M05-01 §5.1: Same-transaction authoritative Hold creation kernel for Waitlist offers.
      * Shares 100% of C1 locking, balance conditional updates, GiST exclusion, 2-hold cap, DurableTimer,
      * and UnitDayPlanChanged logic, while using the offer's bounded expiration E and purpose='WAITLIST'.

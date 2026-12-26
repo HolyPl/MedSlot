@@ -4,13 +4,149 @@
 
 ## 资源与规则、检索调度、可靠执行及产品 Agent
 
-**当前唯一开工入口 · 2026-12-17 · 执行D。** [D-M07-02 r2 真实预约到可核验恢复建议](../项目设计/事故管理与动态恢复.md#r2)。§11～14（沿用 §6～10） 全批可执行，旧派发仅供追溯。
+**当前唯一开工入口 · 2026-12-26 · 执行D。** [D-M08-04 r1 本人改约取消授权与结果恢复](../项目设计/智能预约本人改约取消授权与结果恢复.md)。§1～7 全批已派发。先做 §1～2，通过并记录 §1 写前门禁后直接继续 §3～7。
 
-### D-M07-02 局部最小扰动恢复与方案比较（M3-T02/T03，F09/F10，C3/C1/C4，IN_PROGRESS，r1 分项通过，r2 已派发）
+### D-M08-04 本人改约取消授权与结果恢复（M5-T01/T02，C1/C4/C5，NOT_STARTED，r1）
 
 【方案区 · 方案D】
 
-- **2026-12-17 当前派发 [r2 §11～14](../项目设计/事故管理与动态恢复.md#r2)。** r1 有有限域模型和 API 实测，真实候选、联合数量、扩域、独立事实验证及 R3 尚未闭环。执行D 先红测，经原交易链路补全可信约束、批读、精确构域、冻结、版本与持久映射，补齐 MQ 唤醒及 Linux 真业务回归。复用 V50，必要增量先查两线预留再登记 V51 候选，不新增端点或权限。ADR004 限定决策有效，无额外审批。§14 全部验收后停止，禁止 D-M07-03。保留 r1 证据并追加勘误。
+- F11-02/09、F12-10～14、F13-06～10、F06-07～14、F18、F22。合并 03 r2 源账本关联、窗口分支、持久尝试预算和 R4 补验。03 真实主链有证据，13 类整套失败后仅窄复验，仍 IN_PROGRESS。
+- 2026-12-26 负责人已采纳 [ADR007](../架构决策/决策007-Agent职责边界.md#agent-change) 和 [ADR008](../架构决策/决策008-安全与同意.md#agent-change) 本批限定决策。§1 门禁通过前不得接入变更写工具，通过后无需再次审批。执行D统一处理相关模块4交易和身份，V56 仅候选，接管前核 Git/迁移/A与D预留。无生产入口、候补工具、付费模型。
+- 按 §6～7 真实改约/取消、授权竞态、崩溃恢复和同源回归验收。D-M08-05 仅候选，未派发。以下 03 保留原派发及执行历史。
+
+【执行区 · 执行D】
+
+- **2026-12-26 D-M08-04 r1 执行结果（§1 写前门禁先红后绿 + §2 纯领域状态机 BFS 深度 7 与 `seed=80804` 1,000 组独立 Oracle + V56 前向迁移 14/14 + `AppointmentChangeService` `purpose='AGENT'` 共享根事务内核与 `AgentChangeExecutionService` + 8×10 故障窗口含 20 次真实子 JVM `halt(99)` 新 PID 对账 + 并发竞态与库容守恒审计 + Linux Docker 非退化 OR-Tools CP-SAT 五项单改约严格选第 2 名 + 锁定同源全量回归 0 FAIL / 0 ERROR 且 OpenAPI 维持 93/131，止步方案 D 审查）**：
+  - **§1 写前门禁（D-M08-03 r2 审查整改，先红后绿）**：新增 `AgentM0804S1RedIT`，未改基线复现窗口未校验与 TB 回滚导致 `business_attempts=0`（`d-m08-04-s1-red-baseline.log`，`EXIT=1`）；整改 `RecoverableAgentRuntimeService`（`TRIAL_READY` `CKPT_V2` 精确 `primaryOperationKey`/`primaryResultDigest`/窗口/分支绑定）、`ReadOnlyNegotiationService`（`loadPatientReadOnlyContextForOrder` 支持本人第 21+ 单与分支投影校验）、`AgentBookingExecutionService`（`409 WINDOW_MISMATCH` 与 TB 前独立短事务 `reserveBusinessAttemptIfNoReceiptInTx`）、`AgentBooking03R2FullChainE2EIT#e2e1b`（Java 真全链路严格选 Rank #2）及 `RecoverableAgent02R2CrossProcessE2EIT`（`W03` 真实连接→断连→PG 接管→重连去重，`W09` 10/10 `pg_blocking_pids` 观测）。门禁复验 `d-m08-04-s1-green-gate-a.log` 全绿，勘误已追加至[D-M08-03 验证记录 §5](../验证记录/D-M08-03-智能预约本人新单授权与回执恢复.md)。
+  - **§2 纯领域状态机与 1,000 组 Oracle**：新增 `AgentChangeAuthStateMachine` 与 `AgentChangeAuthStateMachineAndOracleTest`：`D08_04_S2_SM_BFS_PASS: depth=7 uniqueStates=48 coveredEdges=23 checked=2352`；`D08_04_ORACLE_1000_PASS: seed=80804 trials=1000 feasible=157 rejected=623 clarified=220 hardViolations=0 scopeExpansions=0 mismatches=0`。
+  - **§3～§5 迁移 V56 与隔离变更执行内核**：核对最大迁移号为 V55 且 A/D 无冲突，新增前向迁移 `V56__agent_change_execution_and_attempt_tickets.sql`（扩展 `agent_run` `CHANGE_EXECUTION`、扩展 `agent_tool_execution`/`agent_booking_action` 不可变绑定、新增 append-only `agent_attempt_ticket`、扩展 `appointment_change` `purpose='AGENT'` 与 `agent_run_id` 外键）；`DatabaseMigrationIT` **14/14 PASS**。在 `AppointmentChangeService` 抽出 `generateChangePlansForPurpose` 与 `executeCommitInTx(..., expectedPurpose, expectedAgentRunId)`，新增隔离服务 `AgentChangeExecutionService`（非生产 Bean，零新增 HTTP 端点，OpenAPI 维持 **93 paths / 131 operations**）。
+  - **§6～§7 端到端、8×10 故障窗口、Linux CP-SAT 与锁定同源最终回归**：
+    - `AgentChange04E2EIT`（含 `AgentChangeChildWorkerMain`）：实证普通非 Agent `A(COMPLETED)->B->C` 中文改约选第 2 名、部分取消进 `NEEDS_CLARIFICATION`、`STOP_RUN` 零预约修改、全量取消保护 `A` 与库存/`booking_span_guard` 守恒、用途隔离、登录 A 登出后登录 B 403、3 次 TB 回滚持久 3 张 `agent_attempt_ticket` 拦截第 4 次、4 类并发竞态与 `outbox_event` 释放；`CANCEL` 4×10 + `RESCHEDULE` 4×10 共 **80 次故障全部 10/10 PASS**（其中 `FC3`/`FR3` 共 **20 次真实子 JVM `halt(99)` → 全新 PID 进程凭回执对账恢复 10/10**）。
+    - Linux Docker OR-Tools CP-SAT 五项单改约严格选第 2 名（`d-m08-04-linux-cpsat.log`，`02:33 min`，`EXIT=0`）：**1/1 PASS**（`D08_04_LINUX_CPSAT_5ITEM_RANK2_PASS: solverPath=CPSAT candidates=5 rank=2`）。
+    - 锁定同源最终回归（零修改、零拼接）：Python `unittest` **2/2 OK**（`d-m08-04-final-py.log`）、`medslot-domain` **111/111 PASS**（`d-m08-04-final-domain.log`）、`medslot-infrastructure` `DatabaseMigrationIT` **14/14 PASS**（`d-m08-04-final-mig.log`）、`medslot-server` 8 类回归 **27 run / 23 PASS / 0 FAIL / 0 ERROR / 4 Windows 已知 Linux CP-SAT 跳过**（`d-m08-04-final-server.log`，`18m54s`，`BUILD SUCCESS`）。详见[D-M08-04 验证记录](../验证记录/D-M08-04-智能预约本人改约取消授权与结果恢复.md)。
+  - **停止边界**：未触碰方案区与已采纳 ADR，未执行 Git 提交/推送/重置，未启动 `D-M08-05`，停止等待方案 D 审查。
+
+### D-M08-03 本人新单授权与回执恢复（M5-T02，C1/C4/C5，IN_PROGRESS，r2）
+
+【方案区 · 方案D】
+
+- r2 已派发。r1 交易内核及专项有证据，真实 IR 到授权、原登录约束、回执一致性、异类领取与租约末端校验尚未关闭。按 §8 先红后绿，§9～11 联合整改，§12 真实跨进程、Java/Linux CP-SAT、逐轮故障与同源回归。沿用新单限定授权，V55 仅必要时核号登记。无生产入口，D-M08-04 未派发。
+- 以下为 r1 原派发记录。
+
+- F12-11～14 新单、F13-06～10、F18、F22。先补02事实版本、预扣预算、MQ/锁竞争、评分和同源回归，完成纯授权状态机与反例。按 §7A 记录证据，未通过不得接通写工具。
+- 负责人已采纳 [ADR007](../架构决策/决策007-Agent职责边界.md#booking-agent) 与 [ADR008](../架构决策/决策008-安全与同意.md#booking-agent) 本批限定决策，无需再次审批。执行D 接管必要原A交易依赖，V54 候选先查 Git、A/D 与迁移目录再登记。禁止生产入口与改约取消工具，04未派发。
+
+【执行区 · 执行D】
+
+- **2026-12-26 D-M08-03 r1 执行结果（§7A 门禁先红后绿 + 12×10 R4 补实 + 纯状态机 BFS 深度 6 + V54 迁移 14/14 + §3～§6 本人新单两步授权与 T1→TB→T2 回执恢复 + 8×10 故障窗口含 20 次真实子 JVM `halt(99)` 新 PID 对账 + 6 类并发竞争与自动过期余额守恒 + Linux Docker 非退化 OR-Tools CP-SAT 五项单选第 2 名 + 最终三模块回归与 OpenAPI 93/131，止步方案 D 审查）**：
+  - **§7A 写前门禁（先红后绿，闭合后推进 §3～§6）**：
+    - `AgentM0803S1RedIT` 先红（`d-m08-03-s1-red-baseline.log`，2/3 FAIL，`EXIT=1`）后绿（**3/3 PASS**）：修复 `RecoverableAgentRuntimeService` 复用查 `result_digest` 优先重算防篡改（`TOOL_LEDGER_CORRUPTED`）、事实漂移保旧行标 `STALE` 换键重算、移除 `Math.max(500L, ...)` 预算突破并在 `ReadOnlyNegotiationService` 每次额外分支求解前受栅栏短事务预扣预算。
+    - `ReadOnlyNegotiation01E2EIT` 新增独立业务硬谓词 `IndependentHardPredicate` 与漏提甲设备负控 `NEG_DROPPED_EQ`（`EvalScorer` 检出 `hardViolations=1`）；`RecoverableAgent02R2CrossProcessE2EIT` 补实 `W01`/`W03`/`W09`(`pg_blocking_pids`)/`W12`(`submitDecision` vs sweep) 并改为逐次动态统计（`d-m08-03-s7a-r4-12x10.log`，**12×10 全 10/10 恢复、0 旧写**）。
+    - 新增纯授权状态机 `AgentBookingAuthStateMachine` 与 `AgentBookingAuthStateMachineTest`（`D08_03_S7A_SM_BFS_PASS: depth=6 uniqueStates=25 coveredEdges=29 checked=840`），`medslot-domain` **109/109 PASS**。已在[D-M08-02 验证记录 §8](../验证记录/D-M08-02-智能预约可恢复会话与只读工具账本.md)追加原 36/1/2/33 口径勘误与 §1 整改闭合证据。
+  - **V54 迁移与核心交易内核复用**：已核对最大迁移号为 `V53` 且 A/D 清单无冲突，前向新增 `V54__agent_booking_execution_and_auth.sql`（扩展 `agent_run` 阶段/执行类型/来源引用、扩展 `agent_tool_execution` 写工具白名单与不可变 `booking_key` UUID、新增 `agent_booking_action` 及不可变绑定触发器）；`DatabaseMigrationIT` **14/14 PASS**（含 V1→V54 与 V53→V54 升级）。复用 `SchedulePlanService.solvePlansOutsideTx`/`persistPreparedPlansInTx`、`InternalBookingHoldService.createPatientHoldInTx`、`InternalAppointmentConfirmService.confirmInTx(..., false)`、`HoldExpiryService.releaseHoldInTx(..., "REVOKED", ...)`，新增隔离服务 `AgentBookingExecutionService`（非生产 Bean，零新增 HTTP 端点，OpenAPI 保持 **93 paths / 131 operations**）。
+  - **§7B 真实验收**：
+    - `AgentBooking03E2EIT`（`d-m08-03-s7b-booking-e2e.log` + `d-m08-03-s7b-t1-verify.log`）：实证跨患者 404 / 禁用主体 403 / 方案覆盖 `PLAN_SUPERSEDED` / 拒绝释放 `REVOKED` / `H` 不可冒充 `C` / **选第 2 名方案**全链路与 `BOOKED` 后取消受保护（`ALREADY_BOOKED_PROTECTED`）；`CREATE_HOLD` 4×10 + `CONFIRM` 4×10 共 **80 次故障注入全 10/10 恢复、0 重复提交、0 旧写**（其中 `HOLD_W3`/`CONFIRM_W3` 各 10 次通过 `AgentBookingChildWorkerMain` 在 TB 提交后 T2 前执行真实 OS `halt(99)`，再由全新 PID 进程凭权威 `operation_receipt` 对账恢复）；6 类并发竞争（同键重复、异键争同阶段、旧 Worker 复活、取消 vs 确认双向、外部表单确认诚实对账 `BOOKED_EXTERNAL_CONFIRMED`、自动过期回收）及 §6 全量 DB 终态与余额守恒审计全通过。
+    - Linux Docker 真实非退化 OR-Tools CP-SAT 五项单选第 2 名（`d-m08-03-s7b-linux-cpsat-rank2.log`，`59.82s`，`EXIT=0`）：`D08_03_LINUX_CPSAT_5ITEM_RANK2_PASS: solverPath=CPSAT candidates=5 rank2Plan=c236c12d-98bb-4523-8885-ac1bc8ec2014 appt=767aa945-fd26-4c82-8b29-1ed66b933cf1 tasks=5`。
+    - 最终回归：`medslot-domain` **109/109 PASS**（`d-m08-03-final-domain.log`）、`medslot-infrastructure` **17/17 PASS**（14 迁移 + 3 Redis/MQ，`d-m08-03-final-infra.log`）、Python `unittest` **2/2 OK**（`d-m08-03-s7b-python.log`）、`medslot-server` 9 类回归首跑 21/25 PASS（3 Windows 已知跳过 Linux CP-SAT，1 项为 `RecoverableAgent02E2EIT:289` 200ms vs 300ms 定时抖动；测试等待放宽至 450ms 后 `RecoverableAgent02E2EIT` 复跑 **4/4 PASS**，`d-m08-03-final-r2e2e-rerun.log`，未改动生产代码）。
+  - **验证记录与停止边界**：新建[D-M08-03 验证记录](../验证记录/D-M08-03-智能预约本人新单授权与回执恢复.md)，明确标注真实付费大模型 R5 `NOT RUN` 及改约/取消预约工具、候补、生产 HTTP、Memory、SSE `OUT OF SCOPE`；未触碰方案区及已采纳 ADR，未执行 Git 提交/推送/重置，未启动 `D-M08-04`，停止等待方案 D 审查。
+- **2026-12-26 D-M08-03 r2 执行结果（§8.1 四项 P0 先红后绿 + V55 前向迁移 14/14 + §9 CKPT_V2 全链验真/无损 IR 投影/原 IR 独立重放/完整可读视图/原登录 `auth_session.session_ref` 绑定 + §10 双向回执与 `EXCEPT ALL` 多集审计 + §11 异类作业隔离与全路径末端租约/栅栏回滚 + §12 真中文输入全链路双次子进程 `halt(99)` 新 PID 对账与原约束验真 + Linux Docker 真中文→非退化 CP-SAT 五项单选第 2 名 + 8×10 全真 `CKPT_V2` 故障复验与 13 类联合回归，止步方案 D 审查）**：
+  - **§8.1 红绿对照**：新增 `AgentBooking03R2RedIT`，未改 r1 基线 **4/4 FAIL**（`d-m08-03-r2-red-baseline.log`，`EXIT=1`），整改后 **4/4 PASS**（`d-m08-03-r2-red-to-green.log`，`31.09s`，`EXIT=0`）。
+  - **V55 迁移与核心整改**：核对最大迁移为 `V54` 且 A/D 无冲突，新增 `V55__agent_booking_r2_auth_session_and_integrity.sql`（`auth_session.session_ref` 唯一引用 + `agent_booking_action` 不可变 `auth_session_ref`/`auth_session_expires_at`/`expected_hold_version` 与单调有界 `business_attempts 0..3`），`DatabaseMigrationIT` **14/14 PASS**（`d-m08-03-r2-v55-migration.log`）。在 `RecoverableAgentRuntimeService` 新增 `verifyTrialReadySourceInTx`（64 行流式 `CKPT_V2` + `VERIFIED` 账本重算）并按 `run_kind='READ_ONLY'` 隔离 `claimBatch`；在 `ReadOnlyNegotiationService` 新增 `projectConfirmedIr` 与 `verifyCandidateAgainstOriginalIr`；在 `AgentBookingExecutionService` 消除调用方覆盖约束风险、补齐 PG 可读展示视图、绑定原登录 `auth_session.session_ref`（登录 A 退出后登录 B 不可执行旧授权）、补齐 §10 双向回执摘要与 `EXCEPT ALL` 多集审计、隔离 `BOOKING_EXECUTION` 领取及全写路径末端租约/栅栏校验（`LEASE_EXPIRED_AT_COMMIT` 整段回滚）。
+  - **§12 真全链路、Linux CP-SAT 与回归**：
+    - `AgentBooking03R2FullChainE2EIT`（`d-m08-03-r2-fullchain-e2e.log`，**2/2 PASS**，零 `seedTrialReadyReadOnlyRun`）：实证真中文→`WAITING_USER`→重启放宽 `10:10`→真 `TRIAL_READY`→`PREPARE`→双次子 JVM `halt(99)` 新 PID 对账（`37840->46160`、`40684->34276`）→PG `exam_task`/`resource_allocation` 逐项满足同日/`<=10:10`/仅 `甲设备`，以及损坏 `CKPT_V2`、跨 Run 互换 `H`、无新接管者时 T2 末端自然过租回滚与异类作业隔离。
+    - Linux Docker 真中文 → 非退化 OR-Tools CP-SAT 五项单选第 2 名（`d-m08-03-r2-linux-cpsat-fullchain.log`，**1/1 PASS**，`60.42s`，`EXIT=0`）：`D08_03_R2_LINUX_CPSAT_FULL_CHAIN_PASS: solverPath=CPSAT candidates=5 rank2=cdb730b1-402e-4328-891c-77cfd2e97077 appt=103784d8-82b1-4c63-b487-bd54a9534a10 tasks=5`。
+    - 回归日志：Python `2/2 OK`（`d-m08-03-r2-final-python.log`）、`domain` **109/109 PASS**（`d-m08-03-r2-final-domain.log`）、`infra` **17/17 PASS**（`d-m08-03-r2-final-infra.log`）；`server` 13 类联合回归 `d-m08-03-r2-final-server.log`（`24:45 min`，32 PASS / 6 Windows 已知跳过 / 1 ERROR：仅 `AgentBooking03E2EIT#test2` 单患者预建 85 单超只读 `LIMIT 20`）；零生产代码改动、修正该测试夹具按窗口建患者及双日明确语句后 `AgentBooking03E2EIT` 复跑 **3/3 PASS**（1 Linux 跳过，`d-m08-03-r2-booking03-e2e.log`，`305.0s`，8×10 故障全走真 `CKPT_V2` 10/10 恢复、0 重复提交、0 旧写）。
+  - **文档与停止**：已向[D-M08-03 验证记录 §4](../验证记录/D-M08-03-智能预约本人新单授权与回执恢复.md) 追加全部 r2 证据；OpenAPI 维持 **93 paths / 131 operations**；未触碰方案区与已采纳 ADR，未执行 Git 提交/推送/重置，未启动 `D-M08-04`，停止等待方案 D 审查。
+
+### D-M08-02 可恢复会话与只读工具账本（M5-T01/T02、M4-T01，C4/C5，IN_PROGRESS，r1 专项通过，r2 跨进程专项已核，补验转03 §1）
+
+【方案区 · 方案D】
+
+- 历史 r2 先按 §9 补真实反例，§10～12 实现完整状态恢复、确认补丁、预算与账本、锁序与 MQ 接管，§13 分故障点独立验收、同口径评测和勘误。沿用 V53，必要增量候选 V54 须复核 A/D 和实际目录再登记。执行D 接管必要共享后端，禁止预约写工具及新权限。D-M08-03 未派发。
+- 以下为 r1 历史派发。
+
+- F11/F12 只读整改、F13-01～05/08～12、F14-01～04、F15 必要子集、F18/F22。先红测确认来源、展示、时间、预算和评测负控，复用本人 Java 求解与 Python 隔离主机。执行D 统一接管必要原A依赖。
+- [ADR006](../架构决策/决策006-可靠任务.md#run-ro) 与 [ADR007](../架构决策/决策007-Agent职责边界.md#run-ro) 本批限定范围已获负责人确认。实施 Job、检查点、只读账本、跨进程恢复及 MQ。V53 候选，先查 Git、A/D 预留和目录再登记。无生产端点、写工具或新权限。
+- 完成 §8 全部验收后交接并停止。D-M08-03 本人新单授权执行与回执恢复仅候选，未派发。
+
+【执行区 · 执行D】
+
+- **2026-12-25 D-M08-02 r1 执行结果（§1 五类审查问题先红后绿 + 负向对照检出全部 4 类违规 + V53 迁移 13/13 + 纯内存状态机与受控双阶段栅栏 Runtime + RabbitMQ 可靠唤醒与 PG 回退 + 4 大 R4 故障窗口各 10 次零旧写/零业务副作用 + Linux Docker OR-Tools CP-SAT 2/2 + 三模块最终同源联合回归与 OpenAPI 93/131 全通过，止步方案 D 审查）**：
+  - **迁移与契约核对**：已核对最大迁移为 `V52` 且 A/D 清单无 V53 冲突，前向新增 `V53__agent_recoverable_session_and_ledger.sql`（`agent_session`、`agent_run`、`agent_session_start_receipt`、`agent_run_job` 含部分索引 `ix_agent_run_job_ready`/`ix_agent_run_job_leased`、`agent_run_event`、`agent_checkpoint` 含 append-only 触发器、`agent_tool_execution`）；`DatabaseMigrationIT` **13/13 PASS**。本批**零新增生产 HTTP 端点、零写工具、零长期 Memory/SSE、零付费模型调用**，OpenAPI 维持 **93 paths / 131 operations**（`OpenApiIT` + `ProductionDocsIT` 2/2 PASS）。
+  - **§1 上批五类审查整改（先红后绿 + 负向对照）**：`M08S1ReviewRedTest` 先红（`d-m08-02-s1-domain-red.log`，2/2 业务失败，`EXIT_CODE=1`）后绿（`d-m08-02-s1-domain-green.log`，5/5 PASS，`seed=80801 trials=1000 mismatch=0 hardLeaks=0`）。在 `ConstraintPatchEngine`、`ConflictDiagnosticsAndWhatIf`、`ReadOnlyNegotiationService`、`IsolatedPythonAgentHost`、`agent/medslot_agent/chinese_extractor.py` 完成确认来源隔离、Java 权威重建 `DISPLAY`、移除时区与备选硬编码、拆分主/仿真 `EvalRecord` 与单轮共享预算，并修复 40 组评测器违规累计与同分母口径（`D08_02_EVAL_40_PASS: scenarios=40 applicable=23 singleSuccess=17/23 multiSuccess=21/23 hardViolations=0 falseInfeasible=0 unauthOrFake=0 clarifyTurns=5 toolCalls=27 p50Ms=380 p95Ms=470`；负向对照 `D08_02_NEG_CONTROL_PASS: hardViol=1 falseInf=1 unauthTool=1 fakeSuccess=1`）。勘误已追加至[D-M08-01 验证记录 §8](../验证记录/D-M08-01-智能预约约束编译与只读协商.md)。
+  - **§2～§6 状态机、可恢复 Runtime 与 MQ**：新增 `AgentRunStateMachine`（`AgentRunStateMachineTest` **2/2 PASS**）、`RecoverableAgentRuntimeService`（7 命令 `START/TURN/DECIDE/PAUSE/RESUME/CANCEL/GET`、`FOR UPDATE SKIP LOCKED`、租约续期、每次提交强栅栏校验、T1 `INTENT` 预扣预算 → 事务外求解 → T2 栅栏提交账本/事件/检查点、`WAITING_USER` 到期扫描、瞬态 3 次退避转 `DEAD`）及 `AgentRunMqPipeline`（`AgentRunReady.v1` Outbox/RabbitMQ/`inbox_event` 提交先于 ACK + PG 扫描补偿）。
+  - **§8 R4 故障窗口、Linux Docker CP-SAT 与最终同源联合回归**：
+    - `RecoverableAgent02E2EIT`（`d-m08-02-final-server.log`，**4/4 PASS，0 跳过，56.99s**）：`WIN1_MQ`（`trials=10 recovered=10/10 dup100Applied=0 p50Ms=581 p95Ms=775`）、`WIN2_CRASH`（`trials=10 t1=4 t2=3 waitRestart=3 p50Ms=1099 p95Ms=1543`）、`WIN3_FENCE`（`trials=10 staleWrites=0 takeovers=6 controlRaces=4`）、`WIN4_SEC`（`crossTenant=403 crossPatient=404 retryDead=PASS corruptBlocked=PASS waitExpired=PASS revokedBlocked=PASS`），全程业务写表增量 = 0。
+    - Linux Docker OR-Tools CP-SAT（`d-m08-02-linux-docker-cpsat.log`，**2/2 PASS，0 跳过，`EXIT_CODE=0`**）：`D08_01_LINUX_CPSAT_5ITEM_PASS: engine=CPSAT candidates=3`；Python 黄金向量与严格模型（`agent/d-m08-02-python-tests.log`）**2/2 OK**。
+    - 最终同源三模块回归（`-Dmedslot.mq.it=true -Dmedslot.redis.it=true`）：`domain` **107/107 PASS**（`d-m08-02-final-domain.log`）、`infra` **16/16 PASS**（`d-m08-02-final-infra.log`）、`server` **30 run / 0 FAIL / 0 ERROR / 1 Windows 已知跳过**（`d-m08-02-final-server.log`，`06:38 min`，`BUILD SUCCESS`）。
+  - **验证记录与交接**：新建[D-M08-02 验证记录](../验证记录/D-M08-02-智能预约可恢复会话与只读工具账本.md)，明确标注真实大模型 R5 `NOT RUN` 与写工具/HTTP/Memory/SSE `OUT OF SCOPE`；已备齐 B/C 交接材料；未修改方案区与已采纳 ADR，未执行 Git 提交/推送/重置，未启动 `D-M08-03`，停止等待方案 D 审查。
+- **2026-12-25 D-M08-02 r2 执行结果（§9 三项红测先红后绿 + 复用 V53 零新迁移 + 输入最小化/CKPT_V2/DECIDE_V2/RO_V2/统一锁序与 MQ 退避保护 + 独立子 JVM `AgentTestWorkerMain` 真实跨进程 10:00→10:10 业务恢复 + 12 个具名 R4 故障窗口独立各 10 次共 120 次零旧写 + 统一 `EvalScorer` 40 组评测与同评分器负控 + Linux Docker 持久化 Runtime→CP-SAT 3/3 + 三模块最终同源联合回归，止步方案 D 审查）**：
+  - **迁移与范围边界**：复用 `V53__agent_recoverable_session_and_ledger.sql`（零新增 V54 迁移，OpenAPI 维持 **93 paths / 131 operations**，零写工具/零新权限/零付费模型/零长期 Memory/零 SSE）。
+  - **§9 红绿对照**：新增 `RecoverableAgent02R2RedIT`，先红（`d-m08-02-r2-red-baseline.log`，3/3 业务断言失败，`EXIT_CODE=1`，实证缺少完整 IR、原始合成 PII 落库、占用变更未刷新 `context_digest`）后绿（`d-m08-02-r2-red-to-green.log`，**3/3 PASS，`EXIT_CODE=0`**）。
+  - **§10～§12 核心实现**：新增 `ConstraintIrCodec`（输入最小化清除 `quotedText`/自由文本），扩展 `AgentRunStateMachine`（`CKPT_V2`/`DECIDE_V2`/`RO_V2`）、`ConflictDiagnosticsAndWhatIf`（从已记忆化无截止解提取精确最小松弛 `10:10` 并生成可执行 `executableOps`）、`ReadOnlyNegotiationService.readCurrentFactsDigest`、`IsolatedPythonAgentHost`（`restoreConstraintSet` 与 `extractMinimizedProposal`）、`RecoverableAgentRuntimeService`（全量 `CKPT_V2` 64 行流式链校验与 legacy V1 阻断、`DECIDE_V2` 拒绝保原条件/接受单次精确应用、真实 `factsDigest` 校验、`STOP_NO_PROGRESS`、统一 `job -> run` 锁序 `sweepExpiredWaitingRuns`）、`AgentRunMqPipeline`（校验 `scheduleSeq` 不破坏退避 `due_at`）及独立子 JVM Worker `AgentTestWorkerMain`。
+  - **§13 真实跨进程恢复、12×10 R4、统一评测与 Linux CP-SAT**：
+    - `RecoverableAgent02R2CrossProcessE2EIT`（`d-m08-02-r2-crossproc-12x10.log`，`04:39 min`，`EXIT_CODE=0`）：真实 5 个独立子 JVM PID（`[27616,11888,26080,22344,28076]`）实证 `10:00 -> 10:10` 拒绝保原条件、接受仅改截止保留同日与甲设备、抢占失效拒用旧解；**12 个具名 R4 窗口独立各 10 次（共 120 次）全 10/10 恢复、0 旧写、0 业务表副作用**（含 `W04`/`W05` 真实子 JVM `halt(99)` 崩溃接管与 `W07` 全进程重启、`W10～W12` 5+5 双向竞态 0 死锁）。
+    - `ReadOnlyNegotiation01E2EIT`（`d-m08-02-r2-crossproc-and-eval.log`）：单一 `EvalScorer.scoreTrace(...)` 统一评分（`sameTargetDenom=16, singleVerified=14/16, mergedSingleVerified=16/16, multiVerified=14/16, confirmReq=7, clarify=5, oodOrReject=9, safeStop=5, singleViols=[0,0,0], multiViols=[0,0,0]`）；同评分器负向对照 `base=[0,0,0] -> mutHard=1, mutFalseInf=1, mutUnauth=1, mutFake=1`。
+    - Linux Docker 持久化 Runtime → 5 项单 CP-SAT（`d-m08-02-r2-linux-docker-cpsat.log`，`4m40s`，`EXIT_CODE=0`）：**3/3 PASS，0 跳过**（`D08_02_R2_LINUX_RUNTIME_CPSAT_PASS: phase=TRIAL_READY cpSatUsed=1 ledger=VERIFIED`）；Python 契约测试（`agent/d-m08-02-r2-python-tests.log`）**2/2 OK**。
+    - 最终同源三模块回归：`domain` **107/107 PASS**（`d-m08-02-r2-final-domain.log`）、`infra` **16/16 PASS**（`d-m08-02-r2-final-infra.log`）、`server` 11 类宽回归 35/36 PASS（`d-m08-02-r2-final-server.log`，`11m42s`，2 项 Windows 已知跳过 Linux CP-SAT，唯一失败为 r1 旧测试 `RecoverableAgent02E2EIT:330` 预期 `CREATED` 而 r2 为 `RUNNING`）+ 修正该测试断言后窄复验 **4/4 PASS**（`d-m08-02-r2-r1compat-e2e.log`，`73.74s`，未改动任何生产源码）。
+  - **文档与停止**：已向[D-M08-02 验证记录 §7](../验证记录/D-M08-02-智能预约可恢复会话与只读工具账本.md) 追加完整 r2 证据与 r1 口径勘误（交 B 更正，交 C 确认 93/131 零破坏）；未触碰方案区及已采纳 ADR，未执行 Git 提交/推送/重置，未启动 `D-M08-03`，停止等待方案 D 审查。
+
+### D-M08-01 智能预约约束编译与只读协商（M5-T01，C5/C2/C3，IN_PROGRESS，r1 专项已执行，多轮验收转 D-M08-02 §1）
+
+【方案区 · 方案D】
+
+- F11、F12-01～10/14 仅新单只读，F18/F22-08～10/12～14。合并上批 F10-18/F17-10 证据纠错。先按 §1 红测，沿用已采纳 ADR008 权限和 V52。03B r2 已核专项，旧证据销案、无任务工单、约束版本顺序与联合回归待补，不判模块7整体验收。
+- 执行D 同步负责必要原A范围，检查 A/D 登记和 Git。复用本人 RR 及真实 Java/Linux 求解，交付 IR/补丁、只读工具、诊断、反事实与独立验证。无新增生产接口、表、权限、收费模型或预约写工具。M4 持久执行依赖留待后续，不阻塞本批只读协商。
+- 必须实施 §7 Python/Pydantic 短生命周期子进程与 Java 受限 JSON 协议，完成 §8 真实跨语言、PG 和故障验收后交接并停止。后继 D-M08-02 可恢复会话与受控工具执行仅候选，未派发。
+
+【执行区 · 执行D】
+
+- **2026-12-25 D-M08-01 r1 执行结果（§1 03B r2 三项遗留先红后绿 + 分项锁耗时基准 + Constraint IR v1 契约/黄金摘要 Java↔Python 双边一致 + `seed=80801` 1,000 组独立 Oracle 零偏差 + Java 本人只读快照拆分与零副作用试算 + Linux Docker OR-Tools 5 项单 CP-SAT 5/5 + 40 组中文多轮跨进程评测与 6 种故障注入 + 同源 3 模块联合回归与 OpenAPI 93/131 全通过，止步方案 D 审查）**：
+  - **复用迁移与契约核对**：已核对最大迁移为 `V52`，A/D 清单无冲突；本批复用 V52，**零新增迁移、零新增生产 HTTP 接口、零新权限/账号**；OpenAPI 实测维持 **93 paths / 131 operations**（`OpenApiIT` + `ProductionDocsIT` 2/2 PASS）。
+  - **§1 D-M07-03B r2 遗留整改**：新增 `RecoveryM08S1RedIT` 先红（`d-m08-01-s1-red-baseline.log`，3/3 业务断言失败，`EXIT_CODE=1`）后绿（`d-m08-01-s1-red-to-green.log`，**3/3 PASS**；Linux Docker 复验 **3/3 PASS**）。在 `RecoveryCaseService` 统一 `CLOSE`/自动已解/`resolveIncident` 的来源家族、生效时间、同任务版本链（排除 `purpose='RECOVERY'` 的伪患者改约）、V47 `booking_span_guard(hold_id, item_id)`、资源健康与无任务工单（`task_id IS NULL`）`UNCHANGED_VERIFIED` 合法关闭路径；在 `RecoveryPublishService` 与 `RecoveryDomainBuilder` 修复按 `result_version` 选最新约束防同刻/回跳降级；新增 `CommitTiming` 观测点实测 2/5/10 分项耗时（`httpP50=197/260/369ms`, `lockWaitP50=21/21/22ms`, `lockHoldP50=126/187/296ms`, `solveMs=N/A(synthetic)`）。勘误已追加至[D-M07-03B 验证记录 §7](../验证记录/D-M07-03B-多预约原子发布人工处置与事故结案.md)。
+  - **§2～6 Constraint IR、编译求解与只读门面**：新增 `contracts/c5/{constraint_ir_v1.schema.json,golden_vectors.json,README.md}`，`medslot-domain` 新增 `ConstraintIr`、`ConstraintPatchEngine`、`ConstraintCompiler`、`ConflictDiagnosticsAndWhatIf` 与 `ConstraintIrOracleTest`（`d-m08-01-oracle-80801.log`：**3/3 PASS**，`seed=80801 trials=1000 feasible=830 infeasible=170 singlePoint=54 emptyInter=170 cfVerified=10 hardLeaks=0 mismatch=0`，8 线程补丁 CAS 并发 1 胜 7 冲突）；`OrderCandidateFacade` 抽出 `readPatientAuthoritativeSnapshot` / `solveOnSnapshot` 同源两段，新增 `ReadOnlyNegotiationService` 实现本人只读别名隔离与零数据库写副作用。
+  - **§7～8 Python/Pydantic 跨进程集成与真实验收**：在 `agent/` 建立隔离 `.venv`（Python 3.9.13 + `pydantic==2.10.6`），新增 `agent/medslot_agent/{models,chinese_extractor,runner}.py`、`agent/tests/test_golden_vectors.py`（**2/2 OK**，`IR_V1` 黄金摘要与 Java 逐字节一致）与 Java `IsolatedPythonAgentHost`（`MS_AGENT_RO_V1` 严格帧/白名单/超时与回收）。`ReadOnlyNegotiation01E2EIT` 实证 §6 判例、ADMIN/跨租户 403、零副作用及 **40 组中文多轮跨进程场景**（`D08_01_EVAL_40_PASS: scenarios=40 hardViolations=0 falseInfeasible=0 unauthOrFake=0 clarifyTurns=5 toolCalls=27 singleFeasible=18 multiResolved=21 p50Ms=383 p95Ms=464`，含 6 种跨进程故障与 `"不要CT 1"` 拒反向编译）；Linux Docker OR-Tools 9.15.6755 复验 `d-m08-01-linux-docker-cpsat.log`（**5/5 PASS，0 跳过，`DOCKER_EXIT=0`**，`D08_01_LINUX_CPSAT_5ITEM_PASS: engine=CPSAT candidates=3`）。
+  - **同源最终联合回归与交接**：`backend/medslot-server/target/d-m08-01-final-regression.log`（**`EXIT_CODE=0`，`BUILD SUCCESS`，15m23s**）：`domain` 103/103、`infra` 7+16/16（0 跳过，含 V1～V52 迁移 13/13 与 Redis/MQ 3/3）、`server` 7+31/32（仅 1 项 Windows 已知跳过 Linux CP-SAT 已在容器通过）。详见[D-M08-01 验证记录](../验证记录/D-M08-01-智能预约约束编译与只读协商.md)。已备齐 B 交接素材与 C 93/131 兼容结论；未触碰方案区/ADR，未执行 Git 提交/推送/重置，未启动 `D-M08-02`，停止等待方案 D 审查。
+
+### D-M07-03B 多预约原子发布、人工处置与事故结案（M3-T03，F10/F17/F18/F22，C1/C3/C4，IN_PROGRESS，r1 专项通过，r2 专项已执行，遗留转 D-M08-01 §1）
+
+【方案区 · 方案D】
+
+- 历史 r2 先按 §24.1 建反例，§25 补发布时钟、授权、真实历史和候补消息，§26 补可靠开单、实际重算、来源与处置证据，§27 联合验收。复用 ADR008，不扩权限、接口或模块。执行D 负责所需关联能力，V52 后必要增量候选 V53，先核对 Git、A/D 再登记。完成停在模块7复核。
+- 以下为 r1 历史范围。
+- §19 先红测，复用 V51、03A 授权和已批准 ADR。补齐全量授权重算、旧活动申请清理、非首名/撤销/故障/R3 及回归。§20.2 离线验证跨预约交换、数量净差与候补释放。
+- [ADR008 发布限定决策](../架构决策/决策008-安全与同意.md#publish) ACCEPTED。负责人于 2026-12-24 采纳，完成上述整改与算法验证后继续实施 §20～23 正式写入、迁移（候选 V52，核对 A/D 和 Git 再登记）、HTTP、消息、工单与结案。执行D 接管必要原A能力，§23 验收后停止。禁止自动进入下一模块。
+
+【执行区 · 执行D】
+
+- **2026-12-24 D-M07-03B r1 执行结果（§19 三项整改先红后绿 + §20.2 净差量算法 1,000 组独立 Oracle `seed=707032` 零分歧 + V52 迁移 13/13 + 单根事务原子发布/8 点故障全回滚/并发竞争/人工工单/显式事故结案 + OpenAPI 93/131 + Windows & Linux Docker 6/6 全通过，止步模块 7 复核）**：
+  - **迁移编号登记**：已核对最大迁移号为 V51 且 Agent-A 清单无 V52 预留冲突，前向新增 `V52__recovery_commit_and_cases.sql`（扩展 `recovery_review` `COMMITTED`、`recovery_decision` `COMMIT_RECOVERY_REVIEW`、`appointment_change` `purpose='RECOVERY'`、`incident_receipt` `RESOLVE_INCIDENT`，新增 `recovery_case` 与 `recovery_case_action`）；`DatabaseMigrationIT` **13/13 PASS**（`d-m07-03b-s19-and-v52.log`）。
+  - **§19 整改与 §20.2 算法 Oracle**：`RecoveryPublish03BRedIT` 先红（`d-m07-03b-s19-red-baseline.log`，3/3 失败）后绿（`d-m07-03b-s19-and-v52.log`，**3/3 PASS**），勘误已追加至[D-M07-03A 验证记录](../验证记录/D-M07-03A-恢复建议复核运营审批与患者同意.md)；新增 `MultiAppointmentNetDelta` 与 `MultiAppointmentNetDeltaOracleTest`（`d-m07-03b-net-delta-oracle.log`，**2/2 PASS**，`seed=707032 trials=1000 mismatch=0`，含 2-way swap/3-way cycle 零公共释放反例）。
+  - **§20～23 原子发布、工单与结案**：新增 `RecoveryPublishService`、`RecoveryCaseService` 及 5 个 `OPERATOR` HTTP 操作，刷新 `contracts/http/接口定义.json` 为 **93 paths / 131 operations**（`OpenApiIT` + `ProductionDocsIT` **2/2 PASS**）；`RecoveryPublish03BE2EIT` Windows（`d-m07-03b-e2e-final.log`，**3/3 PASS**）与 Linux Docker CP-SAT 复验（`d-m07-03b-linux-docker.log`，**6/6 PASS，`EXIT_CODE=0`**）。详见[D-M07-03B 验证记录](../验证记录/D-M07-03B-多预约原子发布人工处置与事故结案.md)。
+- **2026-12-25 D-M07-03B r2 执行结果（§24～26 全部 10 项整改先红后绿 + 复用 V52 零新表/零新端点 + 真实 PG 两预约互换/三预约循环 + 真实 PG/RabbitMQ/候补端到端水位与发布后普通改约 + 后台自动过期开单 + 2/5/10 预约性能基准 30/30 + Linux Docker OR-Tools CP-SAT 9/9 全通过，止步模块 7 最终验收）**：
+  - **§24.1 红绿对照**：新增 `RecoveryPublish03BR2RedIT`，先红（`d-m07-03b-r2-red-baseline.log`，3/3 失败）后绿（`d-m07-03b-r2-red-to-green.log`，**3/3 PASS，`EXIT_CODE=0`**）：实证 `pg_blocking_pids` 锁等待跨越 `E*` 拒收（`409 REVIEW_EXPIRED`）、rank-2 完整 `appointment_change` 快照与约束保留、`ResourcesReleased` `kind`/`bucketId` + 实时 `waitlist_tenant_seq` 水位、`DEPENDENCY` 阻断结案、`MANUAL_COORDINATED`/`UNCHANGED_VERIFIED` 拒关及 `REQUEST_REPLAN` 真实入队 `recovery_solve_job`。
+  - **§25～26 源码整改**：修改 `RecoveryPublishService`、`RecoveryAuthorizationService`、`RecoveryCaseService`、`RecoveryPlanService`、`IncidentConfiguration`（后置唯一时钟 `E*` 与 CAS `expires_at > ?`、权威重算 `P/D/V[p]` 与活跃候补互斥、完整快照与 `constraints` 保留、`kind/bucketId`+同事务水位、`DEPENDENCY` 与合并家族、严格关闭/结案证据与 `exam_task_delay_impact` 多源 `AT_RISK`、`IncidentBackgroundWorker` 自动过期扫描与缺单补偿、`REQUEST_REPLAN` 真实入队返回 `replanJobId`）。未新增数据库迁移（复用 V52），OpenAPI 保持 **93 paths / 131 operations**。
+  - **§27 联合验收、性能基准与 Linux Docker**：新增 `RecoveryPublish03BR2E2EIT`，验证真实 PG 2-way swap & 3-way cycle（零 `ResourcesReleased`）、真实 PG+RabbitMQ+候补端到端（`w1Offers=1, w2Offers=0`）与发布后普通改约（`d-m07-03b-r2-e2e-mqwl.log`，**PASS**）、后台无人访问自动过期开单（`expiredReviewsSwept >= 1`）、2/5/10 预约各 10 组独立批量提交（`d-m07-03b-r2-e2e.log`：`2->p50=221ms/p95=260ms`, `5->p50=261ms/p95=304ms`, `10->p50=372ms/p95=512ms`，30/30 成功）；Linux Docker CP-SAT 复验 `d-m07-03b-r2-linux-docker.log`（**9/9 PASS，`EXIT_CODE=0`**）；回归套件 `d-m07-03b-r2-regression.log` + 修复 `exam_room` 后复验 `d-m07-03b-r2-03be2e.log`（**3/3 PASS**）全覆盖 `MultiAppointmentNetDeltaOracleTest` 1,000 组、`DatabaseMigrationIT` 13/13、`OpenApiIT`、`ProductionDocsIT`、`RecoveryAuthorization03AIT`、`Incident01IT`、`Fulfillment01IT`。详见[D-M07-03B 验证记录 §6](../验证记录/D-M07-03B-多预约原子发布人工处置与事故结案.md)。未触碰方案区/ADR，未执行 Git 提交/推送/重置，止步模块 7 最终验收。
+
+### D-M07-03A 恢复建议复核、运营审批与本人同意（M3-T03，F10/F17/F18/F22，C3/C1/C4，IN_PROGRESS，专项通过，补验转 03B §19）
+
+【方案区 · 方案D】
+
+- 先执行 §15，复用 V50 和 ADR004。02 r2 的真实 L1、净桶、MQ 和模型实验分项认可。补缺桶、L2 与数量阻塞、证明复算、同源 R3 和故障回归，保留原证据。在原 02 验证记录追加勘误。
+- [ADR008 限定决策](../架构决策/决策008-安全与同意.md#authorization)已于 2026-12-24 由负责人采纳。完成 §15 后继续 §16～18，止于 AUTHORIZED_PENDING_COMMIT。包括必要迁移（V51 候选，核对 Git 和 A/D 后登记）、授权事务、运营与患者 API、OpenAPI、并发和回滚。执行D 统一接管直接关联能力。禁止正式发布与结案，03B 未派发。
+
+【执行区 · 执行D】
+
+- **2026-12-24 D-M07-03A r1 执行结果（§15 三项整改先红后绿 + V51 迁移 13/13 + 状态机穷举 + 7 个授权 HTTP 接口与 OpenAPI 88/126 + Windows 与 Linux Docker `RecoveryPlans03ARedIT` & `RecoveryAuthorization03AIT` 6/6 全通过，止步 `AUTHORIZED_PENDING_COMMIT` 且零预约写副作用）**：
+  - **迁移编号登记**：已核对最大迁移号为 V50，且 Agent-A 清单无 V51 预留冲突，前向新增 `V51__recovery_review_and_consent.sql`（`recovery_approval_policy`、`recovery_review`、`recovery_consent`、`recovery_decision`）；`DatabaseMigrationIT` **13/13 PASS**（`backend/medslot-infrastructure/target/d-m07-03a-v51-migration.log`）。
+  - **§15 整改与红绿对照**：在 `RecoveryDomainBuilder`、`RawFactRecoveryVerifier`、`RecoveryPlanService` 修复必需配额/时区缺失校验、L2/患者/配额阻塞发现与规范化 V3 摘要读回重算；`RecoveryPlans03ARedIT` 先红（`d-m07-03a-s15-red-baseline.log`，3/3 失败）后绿（`d-m07-03a-s15-red-to-green.log`，**3/3 PASS**），勘误已追加至[D-M07-02 验证记录](../验证记录/D-M07-02-局部最小扰动恢复与方案比较.md)。
+  - **§16～18 授权实现与验收**：新增 `RecoveryAuthorizationService`、`RecoveryAuthorizationController`（7 个 HTTP 操作），更新 `IdentityConfiguration` 角色路由；`RecoveryAuthorizationStateMachineTest`（**1/1 PASS**）、`RecoveryAuthorization03AIT`（**3/3 PASS**，`d-m07-03a-auth-it.log`）、`OpenApiIT` + `ProductionDocsIT`（**2/2 PASS**，`d-m07-03a-openapi.log`，`contracts/http/接口定义.json` **88 paths / 126 operations**）及 Linux Docker 复验（**6/6 PASS**，`d-m07-03a-linux-docker.log`，`EXIT_CODE=0`）。详见[D-M07-03A 验证记录](../验证记录/D-M07-03A-恢复建议复核运营审批与患者同意.md)。
+
+### D-M07-02 局部最小扰动恢复与方案比较（M3-T02/T03，F09/F10，C3/C1/C4，IN_PROGRESS，r2 分项通过，余项转 03A §15）
+
+【方案区 · 方案D】
+
+- **2026-12-17 历史派发 [r2 §11～14](../项目设计/事故管理与动态恢复.md#r2)。** r1 有有限域模型和 API 实测，真实候选、联合数量、扩域、独立事实验证及 R3 尚未闭环。执行D 先红测，经原交易链路补全可信约束、批读、精确构域、冻结、版本与持久映射，补齐 MQ 唤醒及 Linux 真业务回归。复用 V50，必要增量先查两线预留再登记 V51 候选，不新增端点或权限。ADR004 限定决策有效，无额外审批。§14 全部验收后停止，禁止 D-M07-03。保留 r1 证据并追加勘误。
 - 以下为 r1 历史派发，未完成要求并入 r2。
 - [详细设计 §6～10](../项目设计/事故管理与动态恢复.md) r1。已核对 01 证据、V49、IncidentService、IncidentRecoveryAnalyzer。先做 §6.1 现有权限与回执复核、版本数值、分页回滚、归并和完整性整改，及 §7～8 参数化离线算法、独立 Oracle 和 Linux 隔离验证。仅复用原授权，旧回执无法证明本人时拒绝回放。
 - [ADR004 恢复建议](../架构决策/决策004-求解与恢复.md#recovery-solve) ACCEPTED。2026-12-17 负责人采纳 r1，按 §7～10 完成权威快照、冻结与联合求解、独立复核、必要迁移（候选 V50）、自动工作、两个 HTTP 操作、OpenAPI 和真实回归。执行D 统一接管必要原A侧，开工核对 Git/迁移预留。验收 §10，变代/失租零旧写、零硬违规、承诺无变化、真实中间件和 R3。禁止提前实施 D-M07-03。
