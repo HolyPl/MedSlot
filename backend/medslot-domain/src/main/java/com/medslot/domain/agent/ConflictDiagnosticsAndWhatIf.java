@@ -231,14 +231,45 @@ public final class ConflictDiagnosticsAndWhatIf {
             if (whatIfUsed[0] >= b.maxWhatIfSolves() || solvesUsed[0] >= b.maxTotalSolves() || System.nanoTime() > deadlineNanos) {
                 break;
             }
-            // Use exact earliest finish from deleting c (already memoized during MUS!) for minimal relaxation
+            // Compute tightest verified upper bound across all witnesses from deleting c, and try tighter
+            // lower-bound hint (when strictly between original deadline and minEnd) using memoized evalMemo.
             Instant exactHint = base.earliestUnconstrainedFinishHint();
             if (c.type() == ConstraintType.LATEST_FINISH) {
+                Instant origDeadline = c.value().instant();
+                Set<String> affected = (c.items() != null && !c.items().isEmpty()) ? c.items() : null;
                 BranchEvalOutcome withoutC = evalMemo.apply(withoutConstraints(originalSet, List.of(c.id())), "primary");
+                Instant minEnd = null;
                 if (withoutC.isVerifiedFeasible()) {
-                    Instant minEnd = withoutC.verifiedCandidates().getFirst().slotsByItem().values().stream()
-                        .map(CandidateSlot::serviceEnd).max(Comparator.naturalOrder()).orElse(null);
-                    if (minEnd != null) exactHint = minEnd;
+                    for (VerifiedWitnessView w : withoutC.verifiedCandidates()) {
+                        Instant wMax = w.slotsByItem().entrySet().stream()
+                            .filter(e -> affected == null || affected.contains(e.getKey()))
+                            .map(e -> e.getValue().serviceEnd())
+                            .max(Comparator.naturalOrder())
+                            .orElse(null);
+                        if (wMax != null && (minEnd == null || wMax.isBefore(minEnd))) {
+                            minEnd = wMax;
+                        }
+                    }
+                }
+                Instant candidateHint = null;
+                if (exactHint != null && exactHint.isAfter(origDeadline) && (minEnd == null || exactHint.isBefore(minEnd))) {
+                    candidateHint = exactHint;
+                }
+                if (candidateHint != null && whatIfUsed[0] < b.maxWhatIfSolves() && solvesUsed[0] < b.maxTotalSolves()) {
+                    ConstraintSet tightCopy = relaxSingleOnCopy(originalSet, c, candidateHint);
+                    if (tightCopy != null) {
+                        whatIfUsed[0]++;
+                        BranchEvalOutcome tightTrial = evalMemo.apply(tightCopy, "primary");
+                        if (tightTrial.isVerifiedFeasible()) {
+                            exactHint = candidateHint;
+                        } else {
+                            exactHint = minEnd != null ? minEnd : exactHint;
+                        }
+                    } else {
+                        exactHint = minEnd != null ? minEnd : exactHint;
+                    }
+                } else if (minEnd != null) {
+                    exactHint = minEnd;
                 }
             }
             ConstraintSet relaxedCopy = relaxSingleOnCopy(originalSet, c, exactHint);

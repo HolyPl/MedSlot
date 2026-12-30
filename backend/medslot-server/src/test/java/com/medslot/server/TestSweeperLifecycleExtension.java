@@ -23,6 +23,11 @@ public final class TestSweeperLifecycleExtension implements InvocationIntercepto
         try {
             ApplicationContext ctx = SpringExtension.getApplicationContext(extensionContext);
             if (ctx != null) {
+                if(ctx.containsBean("observation"))ctx.getBean("observation",com.medslot.infrastructure.observation.Observation.class).close();
+                for(String name:java.util.List.of("patientNoticeWorker","agentReadOnlyWorker"))if(ctx.containsBean(name))ctx.getBean(name,org.springframework.context.SmartLifecycle.class).stop();
+                if(ctx.containsBean("bookingProgressMaintenance")) {
+                    ctx.getBean("bookingProgressMaintenance",org.springframework.context.SmartLifecycle.class).stop();
+                }
                 if (ctx.containsBean("holdExpirySweeper")) {
                     ctx.getBean(HoldExpirySweeper.class).stopAndAwait();
                 }

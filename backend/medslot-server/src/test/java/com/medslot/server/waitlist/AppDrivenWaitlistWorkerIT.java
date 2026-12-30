@@ -44,7 +44,7 @@ import org.springframework.test.context.DynamicPropertySource;
  * -> exclusive timed offer -> patient GET & ACCEPT -> CONFIRMED appointment, with ZERO manual poll calls,
  * and clean thread termination on stopAndAwait().
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties="medslot.notice.worker.enabled=false")
 @ActiveProfiles("identity")
 class AppDrivenWaitlistWorkerIT {
     private static final String SCHEMA = "d05_01_appwl_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
@@ -237,6 +237,15 @@ class AppDrivenWaitlistWorkerIT {
         assertNotNull(offerB, "Application-driven worker must automatically issue CHANGE offer to B");
         assertEquals("CHANGE", offerB.path("offerMode").asText());
 
+        var notices=new com.medslot.infrastructure.notification.PatientNotificationService(identity.dataSource(),identity);
+        var noticeDb=new JdbcTemplate(identity.dataSource());
+        var priority=notices.jobs().claim("notice-priority",2);
+        assertEquals(2,priority.size());
+        assertEquals(1,priority.stream().filter(c->"WaitlistOfferCreated".equals(noticeDb.queryForObject("SELECT kind FROM notification_job WHERE tenant_id=? AND event_id=?",String.class,c.tenantId(),c.eventId()))).count(),"one ordinary slot plus the live invitation, ahead of older ordinary backlog");
+        for(var claim:priority)notices.execute(claim);
+        while(notices.drain("waitlist-notice")>0){}
+        assertEquals(1,noticeDb.queryForObject("SELECT count(*) FROM patient_notification WHERE tenant_id=? AND patient_id=? AND topic_id=? AND kind='WAITLIST_INVITATION'",Integer.class,tenantId,patB,UUID.fromString(offerB.path("offerId").asText())));
+
         // 5. Patient B accepts CHANGE offer -> moves to [09:00, 09:30) and frees [09:30, 10:00) in SAME chain!
         var acceptB = postJson("/api/tenants/" + tenantId + "/waitlist/offers/" + offerB.path("offerId").asText() + "/accept",
             tokB, UUID.randomUUID().toString(), Map.of("expectedVersion", 1, "planDigest", offerB.path("planDigest").asText()));
@@ -260,6 +269,9 @@ class AppDrivenWaitlistWorkerIT {
         assertEquals("NEW", offerC.path("offerMode").asText());
         assertEquals(offerB.path("chainId").asText(), offerC.path("chainId").asText(), "B and C must share the exact same chain_id!");
 
+        while(notices.drain("waitlist-notice")>0){}
+        assertEquals(1,noticeDb.queryForObject("SELECT count(*) FROM patient_notification WHERE tenant_id=? AND patient_id=? AND topic_id=? AND kind='WAITLIST_INVITATION'",Integer.class,tenantId,patC,UUID.fromString(offerC.path("offerId").asText())));
+        System.out.println("NOTICE_NEW_CHANGE_INVITATIONS_PASS");
         // 7. Patient C accepts NEW offer -> CONFIRMED appointment!
         var acceptC = postJson("/api/tenants/" + tenantId + "/waitlist/offers/" + offerC.path("offerId").asText() + "/accept",
             tokC, UUID.randomUUID().toString(), Map.of("expectedVersion", 1, "planDigest", offerC.path("planDigest").asText()));

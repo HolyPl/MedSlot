@@ -222,6 +222,27 @@ public final class AppointmentChangeService {
         if ("BOOKING".equals(effPurpose) && agentRunId != null) {
             throw new HoldException(ErrorCode.INVALID_INPUT, "BOOKING change preview must not set agentRunId");
         }
+        PreparedChangeBatch batch = prepareChangePlansOutsideTx(patientActor, tenantId, appointmentId, req, routingMode);
+        if (!"FEASIBLE".equals(batch.result().status()) || batch.rows().isEmpty()) {
+            return batch.result();
+        }
+        identity.withPatientHoldTransaction(patientActor, tenantId, ctx -> {
+            persistPreparedChangeBatchInTx(ctx.jdbc(), ctx.identity(), tenantId, batch, effPurpose, agentRunId);
+            return null;
+        });
+        return batch.result();
+    }
+
+    /**
+     * D-M08-04 r3 §15.1: Computes change plan candidates strictly OUTSIDE any DB write transaction/lock.
+     * Caller (e.g. Agent Stage B) persists {@link PreparedChangeBatch#rows()} atomically with run/ledger/checkpoint.
+     */
+    public PreparedChangeBatch prepareChangePlansOutsideTx(
+        Actor patientActor, UUID tenantId, UUID appointmentId, ChangePlanRequest req, RoutingMode routingMode
+    ) {
+        if (patientActor == null || tenantId == null || appointmentId == null || req == null) {
+            throw new HoldException(ErrorCode.INVALID_INPUT, "missing change plan parameter");
+        }
         if (req.reason() == null || req.reason().isBlank() || req.reason().length() > 256) {
             throw new HoldException(ErrorCode.INVALID_INPUT, "reason must be 1..256 non-blank characters");
         }
@@ -232,8 +253,6 @@ public final class AppointmentChangeService {
             throw new HoldException(ErrorCode.INVALID_INPUT, "action must be CANCEL or RESCHEDULE");
         }
         Self self = requirePatientSelf(patientActor, tenantId);
-
-        // Load authoritative appointment & tasks snapshot
         ApptContext appt = loadAppointmentContext(tenantId, appointmentId, self.patientId());
         if (appt == null) {
             throw new IdentityService.NotFound();
@@ -244,16 +263,52 @@ public final class AppointmentChangeService {
         if ("CANCELLED".equals(appt.status()) || "COMPLETED".equals(appt.status())) {
             throw new HoldException(ErrorCode.INVALID_STATE, "appointment is already terminal: " + appt.status());
         }
-
         if (OP_CANCEL.equals(req.action())) {
-            return generateCancelPlan(patientActor, self, tenantId, appt, req, effPurpose, agentRunId);
+            return computeCancelPlanOutsideTx(patientActor, self, tenantId, appt, req);
         }
-        return generateReschedulePlans(patientActor, self, tenantId, appt, req, routingMode, effPurpose, agentRunId);
+        return computeReschedulePlansOutsideTx(patientActor, self, tenantId, appt, req, routingMode);
     }
 
-    private GenerateChangePlansResult generateCancelPlan(
-        Actor patientActor, Self self, UUID tenantId, ApptContext appt, ChangePlanRequest req,
-        String purpose, UUID agentRunId
+    public void persistPreparedChangeBatchInTx(
+        JdbcTemplate txJdbc, Self self, UUID tenantId, PreparedChangeBatch batch, String purpose, UUID agentRunId
+    ) {
+        String effPurpose = (purpose == null || purpose.isBlank()) ? "BOOKING" : purpose;
+        if (!"BOOKING".equals(effPurpose) && !"AGENT".equals(effPurpose)) {
+            throw new HoldException(ErrorCode.INVALID_INPUT, "unsupported change preview purpose: " + effPurpose);
+        }
+        if ("AGENT".equals(effPurpose) && agentRunId == null) {
+            throw new HoldException(ErrorCode.INVALID_INPUT, "AGENT change preview requires non-null agentRunId");
+        }
+        if ("BOOKING".equals(effPurpose) && agentRunId != null) {
+            throw new HoldException(ErrorCode.INVALID_INPUT, "BOOKING change preview must not set agentRunId");
+        }
+        var cur = txJdbc.queryForList("SELECT version, status FROM appointment WHERE tenant_id=? AND id=? AND patient_id=? FOR SHARE",
+            tenantId, batch.appointmentId(), self.patientId());
+        if (cur.isEmpty()) throw new IdentityService.NotFound();
+        if (((Number) cur.getFirst().get("version")).longValue() != batch.expectedVersion()) {
+            throw new HoldException(ErrorCode.STALE, "appointment version changed during preview");
+        }
+        for (var r : batch.rows()) {
+            txJdbc.update("""
+                INSERT INTO appointment_change(
+                    tenant_id, id, principal_id, patient_id, appointment_id, hold_id,
+                    action, group_id, rank, expected_version, format_version,
+                    old_snapshot, new_snapshot, constraints, affected_task_ids, reason,
+                    plan_digest, created_at, expires_at, state, applied_at, result_version,
+                    purpose, agent_run_id)
+                VALUES (?,?,?,?,?,?,?,?,?,?,1,?::jsonb,?::jsonb,?::jsonb,?::jsonb,?,?,?,?, 'VERIFIED', NULL, NULL, ?, ?)
+                """,
+                tenantId, r.planId(), self.principalId(), self.patientId(), batch.appointmentId(), batch.holdId(),
+                batch.action(), batch.groupId(), r.rank(), batch.expectedVersion(),
+                r.oldJson(), r.newJson(), r.constraintsJson(), toJson(r.affectedTaskIds()), batch.reason(),
+                r.digest(), OffsetDateTime.ofInstant(r.createdAt(), ZoneOffset.UTC),
+                OffsetDateTime.ofInstant(r.expiresAt(), ZoneOffset.UTC),
+                effPurpose, agentRunId);
+        }
+    }
+
+    private PreparedChangeBatch computeCancelPlanOutsideTx(
+        Actor patientActor, Self self, UUID tenantId, ApptContext appt, ChangePlanRequest req
     ) {
         // Reject if ANY task is IN_SERVICE or AT_RISK (D-M04-02 §3: never silently shrink cancel set!)
         var targetTasks = new ArrayList<TaskStateRow>();
@@ -314,9 +369,8 @@ public final class AppointmentChangeService {
             appt.appointmentId(), appt.holdId(), OP_CANCEL, planId, appt.version(),
             affectedIds, req.reason(), expiresAt, oldJson, newJson);
 
-        persistChangePlans(patientActor, tenantId, appt, groupId, OP_CANCEL, req.reason(),
-            List.of(new PendingChangeRow(planId, 1, affectedIds, oldJson, newJson, "{}", digest, dbNow, expiresAt)),
-            purpose, agentRunId);
+        List<PendingChangeRow> rows = List.of(
+            new PendingChangeRow(planId, 1, affectedIds, oldJson, newJson, "{}", digest, dbNow, expiresAt));
 
         var candView = new ChangePlanCandidateView(
             planId, 1, OP_CANCEL, digest, expiresAt, appt.version(),
@@ -324,14 +378,15 @@ public final class AppointmentChangeService {
             toTaskSlotViews(targetTasks, oldSlots), List.of(),
             toReleaseSummary(diff), true);
 
-        return new GenerateChangePlansResult(
+        var res = new GenerateChangePlansResult(
             groupId, appt.appointmentId(), appt.version(), OP_CANCEL, "FEASIBLE",
             "CANCEL_DIRECT", false, List.of(), List.of(candView));
+        return new PreparedChangeBatch(res, appt.appointmentId(), appt.holdId(), appt.version(),
+            groupId, OP_CANCEL, req.reason(), rows);
     }
 
-    private GenerateChangePlansResult generateReschedulePlans(
-        Actor patientActor, Self self, UUID tenantId, ApptContext appt, ChangePlanRequest req, RoutingMode routingMode,
-        String purpose, UUID agentRunId
+    private PreparedChangeBatch computeReschedulePlansOutsideTx(
+        Actor patientActor, Self self, UUID tenantId, ApptContext appt, ChangePlanRequest req, RoutingMode routingMode
     ) {
         if (req.taskIds() == null || req.taskIds().isEmpty()) {
             throw new HoldException(ErrorCode.INVALID_INPUT, "reschedule requires non-empty taskIds");
@@ -406,7 +461,7 @@ public final class AppointmentChangeService {
                     Instant fEnd = "COMPLETED".equals(f.status()) && f.endedAt() != null ? f.endedAt() : f.serviceEnd();
                     Instant minStart = fEnd.plusSeconds(dep.minGapSeconds());
                     if (!minStart.isBefore(req.windowEnd())) {
-                        return emptyChangeResult(appt, OP_RESCHEDULE, "INFEASIBLE_IN_CANDIDATE_DOMAIN", "DAG_FIXED_PREDECESSOR_BOUND");
+                        return emptyChangeBatch(appt, OP_RESCHEDULE, "INFEASIBLE_IN_CANDIDATE_DOMAIN", "DAG_FIXED_PREDECESSOR_BOUND");
                     }
                     intersectAllowedWindow(propagatedAllowedWindows, dep.itemId(), new TimeInterval(minStart, req.windowEnd()));
                 }
@@ -418,7 +473,7 @@ public final class AppointmentChangeService {
                     }
                     Instant maxEnd = f.serviceStart().minusSeconds(dep.minGapSeconds());
                     if (!req.windowStart().isBefore(maxEnd)) {
-                        return emptyChangeResult(appt, OP_RESCHEDULE, "INFEASIBLE_IN_CANDIDATE_DOMAIN", "DAG_FIXED_SUCCESSOR_BOUND");
+                        return emptyChangeBatch(appt, OP_RESCHEDULE, "INFEASIBLE_IN_CANDIDATE_DOMAIN", "DAG_FIXED_SUCCESSOR_BOUND");
                     }
                     intersectAllowedWindow(propagatedAllowedWindows, dep.preItemId(), new TimeInterval(req.windowStart(), maxEnd));
                 }
@@ -464,9 +519,11 @@ public final class AppointmentChangeService {
             String st = solved.completenessError() != null ? "UNKNOWN"
                 : (solved.domainTruncated() && solved.tiered().report().status() == SolveStatus.INFEASIBLE_IN_CANDIDATE_DOMAIN
                     ? "LIMITED" : solved.tiered().report().status().name());
-            return new GenerateChangePlansResult(
+            var res = new GenerateChangePlansResult(
                 null, appt.appointmentId(), appt.version(), OP_RESCHEDULE, st,
                 solved.tiered().selectedPath(), solved.tiered().degraded(), limitations, List.of());
+            return new PreparedChangeBatch(res, appt.appointmentId(), appt.holdId(), appt.version(),
+                null, OP_RESCHEDULE, req.reason(), List.of());
         }
 
         // Load old slots, spans, and target quantities for diffing & no-op filtering
@@ -581,15 +638,18 @@ public final class AppointmentChangeService {
         }
 
         if (pendingRows.isEmpty()) {
-            return new GenerateChangePlansResult(
+            var res = new GenerateChangePlansResult(
                 null, appt.appointmentId(), appt.version(), OP_RESCHEDULE, "INFEASIBLE_IN_CANDIDATE_DOMAIN",
                 solved.tiered().selectedPath(), solved.tiered().degraded(), limitations, List.of());
+            return new PreparedChangeBatch(res, appt.appointmentId(), appt.holdId(), appt.version(),
+                null, OP_RESCHEDULE, req.reason(), List.of());
         }
 
-        persistChangePlans(patientActor, tenantId, appt, groupId, OP_RESCHEDULE, req.reason(), pendingRows, purpose, agentRunId);
-        return new GenerateChangePlansResult(
+        var res = new GenerateChangePlansResult(
             groupId, appt.appointmentId(), appt.version(), OP_RESCHEDULE, "FEASIBLE",
             solved.tiered().selectedPath(), solved.tiered().degraded(), limitations, candidateViews);
+        return new PreparedChangeBatch(res, appt.appointmentId(), appt.holdId(), appt.version(),
+            groupId, OP_RESCHEDULE, req.reason(), pendingRows);
     }
 
     /**
@@ -932,6 +992,7 @@ public final class AppointmentChangeService {
             HoldEventEnvelope.appointmentCancelled(tenantId, appointmentId, cmd.planId(), newApptVer, finalStatus, affectedTaskIds, now));
         emitResourcesReleasedIfNonEmpty(jdbc, tenantId, appointmentId, cmd.planId(), newApptVer, diff, now);
         hook.onStage(ChangeFaultPoint.AFTER_OUTBOX);
+        com.medslot.infrastructure.observation.Observation.committed(com.medslot.infrastructure.observation.Observation.Operation.BOOKING,com.medslot.infrastructure.observation.Observation.Outcome.COMMITTED);
 
         return result;
     }
@@ -1390,6 +1451,7 @@ public final class AppointmentChangeService {
             HoldEventEnvelope.appointmentRescheduled(tenantId, appointmentId, cmd.planId(), newApptVer, actuallyChangedTaskIds, now));
         emitResourcesReleasedIfNonEmpty(jdbc, tenantId, appointmentId, cmd.planId(), newApptVer, diff, now, waitlistChainId, waitlistOfferId);
         hook.onStage(ChangeFaultPoint.AFTER_OUTBOX);
+        com.medslot.infrastructure.observation.Observation.committed(com.medslot.infrastructure.observation.Observation.Operation.BOOKING,com.medslot.infrastructure.observation.Observation.Outcome.COMMITTED);
 
         return result;
     }
@@ -1446,8 +1508,18 @@ public final class AppointmentChangeService {
     private record ApptContext(UUID appointmentId, UUID holdId, UUID patientId, UUID orderId, long orderRevision,
                                String status, long version, List<TaskStateRow> tasks) {}
     private record OrderDep(UUID itemId, UUID preItemId, long minGapSeconds) {}
-    private record PendingChangeRow(UUID planId, int rank, List<UUID> affectedTaskIds, String oldJson, String newJson,
-                                    String constraintsJson, String digest, Instant createdAt, Instant expiresAt) {}
+    public record PendingChangeRow(UUID planId, int rank, List<UUID> affectedTaskIds, String oldJson, String newJson,
+                                   String constraintsJson, String digest, Instant createdAt, Instant expiresAt) {}
+
+    public record PreparedChangeBatch(
+        GenerateChangePlansResult result, UUID appointmentId, UUID holdId, long expectedVersion,
+        UUID groupId, String action, String reason, List<PendingChangeRow> rows
+    ) {}
+
+    private static PreparedChangeBatch emptyChangeBatch(ApptContext appt, String action, String status, String solverPath) {
+        return new PreparedChangeBatch(emptyChangeResult(appt, action, status, solverPath),
+            appt.appointmentId(), appt.holdId(), appt.version(), null, action, "", List.of());
+    }
 
     private Self requirePatientSelf(Actor actor, UUID tenantId) {
         if (!actor.tenantId().equals(tenantId)) {

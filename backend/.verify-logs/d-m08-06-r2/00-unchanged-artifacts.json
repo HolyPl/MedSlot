@@ -1,0 +1,17 @@
+[
+  {
+    "path": "contracts/http/接口定义.json",
+    "sha256": "e57a9e3f047c5f61f621a4c712db3c98ce367a49e16bd79d504951e23bd1682f",
+    "sameAsR1": true
+  },
+  {
+    "path": "contracts/http/接口定义-只读协商.json",
+    "sha256": "86ac73eaebc943d2a4cf649ca591fbd4616c8724cbf2b235105da63e6cbe162a",
+    "sameAsR1": true
+  },
+  {
+    "path": "contracts/http/接口定义-本人预约执行.json",
+    "sha256": "04f26e440ea7ea30504e0e1dae4dcfb179aea84e692e1c6268b7ec96db3bb1d2",
+    "sameAsR1": true
+  }
+]

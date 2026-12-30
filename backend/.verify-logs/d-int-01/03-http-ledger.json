@@ -1,0 +1,202 @@
+[
+  {
+    "method": "POST",
+    "template": "/api/auth/login",
+    "role": "ADMIN_A",
+    "scenario": "机构A管理员登录",
+    "expected": "200",
+    "actualStatus": 200,
+    "bizCode": "",
+    "ok": true
+  },
+  {
+    "method": "POST",
+    "template": "/api/auth/login",
+    "role": "PATIENT_P",
+    "scenario": "患者P登录",
+    "expected": "200",
+    "actualStatus": 200,
+    "bizCode": "",
+    "ok": true
+  },
+  {
+    "method": "POST",
+    "template": "/api/auth/login",
+    "role": "PATIENT_Q",
+    "scenario": "患者Q登录",
+    "expected": "200",
+    "actualStatus": 200,
+    "bizCode": "",
+    "ok": true
+  },
+  {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/holds/{holdId}",
+    "role": "PATIENT_P",
+    "scenario": "患者P查询预占详情",
+    "expected": "200",
+    "actualStatus": 200,
+    "bizCode": "",
+    "ok": true
+  },
+  {
+    "method": "POST",
+    "template": "/api/tenants/{tenantId}/holds",
+    "role": "PATIENT_P",
+    "scenario": "患者P同键重放预占",
+    "expected": "200",
+    "actualStatus": 200,
+    "bizCode": "",
+    "ok": true
+  },
+  {
+    "method": "POST",
+    "template": "/api/tenants/{tenantId}/holds",
+    "role": "PATIENT_Q",
+    "scenario": "患者Q抢占同一已占资源被拒",
+    "expected": "409",
+    "actualStatus": 409,
+    "bizCode": "STALE",
+    "ok": true
+  },
+  {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/holds/{holdId}",
+    "role": "PATIENT_Q",
+    "scenario": "患者Q读取P的预占不可见",
+    "expected": "403/404",
+    "actualStatus": 404,
+    "bizCode": "",
+    "ok": true
+  },
+  {
+    "method": "POST",
+    "template": "/api/tenants/{tenantId}/holds/{holdId}/confirm",
+    "role": "PATIENT_P",
+    "scenario": "患者P首次确认预约",
+    "expected": "201",
+    "actualStatus": 201,
+    "bizCode": "",
+    "ok": true
+  },
+  {
+    "method": "POST",
+    "template": "/api/tenants/{tenantId}/holds/{holdId}/confirm",
+    "role": "PATIENT_P",
+    "scenario": "患者P同键重放确认预约",
+    "expected": "200",
+    "actualStatus": 200,
+    "bizCode": "",
+    "ok": true
+  },
+  {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/booking-operations/{operationType}",
+    "role": "PATIENT_P",
+    "scenario": "查询CREATE_HOLD幂等回执",
+    "expected": "200",
+    "actualStatus": 200,
+    "bizCode": "",
+    "ok": true
+  },
+  {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/booking-operations/{operationType}",
+    "role": "PATIENT_P",
+    "scenario": "查询CONFIRM_HOLD幂等回执",
+    "expected": "200",
+    "actualStatus": 400,
+    "bizCode": "INVALID_INPUT",
+    "ok": false
+  },
+  {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/booking-operations/{operationType}",
+    "role": "PATIENT_P",
+    "scenario": "查询CONFIRM幂等回执",
+    "expected": "200",
+    "actualStatus": 200,
+    "bizCode": "",
+    "ok": true
+  },
+  {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/appointments/{appointmentId}",
+    "role": "PATIENT_P",
+    "scenario": "查询预约详情",
+    "expected": "200",
+    "actualStatus": 200,
+    "bizCode": "",
+    "ok": true
+  },
+  {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/appointments/{appointmentId}",
+    "role": "PATIENT_Q",
+    "scenario": "患者Q读取P的预约不可见",
+    "expected": "403/404",
+    "actualStatus": 404,
+    "bizCode": "",
+    "ok": true
+  },
+  {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/appointments",
+    "role": "PATIENT_P",
+    "scenario": "查询预约历史列表",
+    "expected": "200",
+    "actualStatus": 200,
+    "bizCode": "",
+    "ok": true
+  },
+  {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/notifications",
+    "role": "PATIENT_P",
+    "scenario": "轮询自动站内通知",
+    "expected": "200",
+    "actualStatus": 200,
+    "bizCode": "",
+    "ok": true
+  },
+  {
+    "method": "PUT",
+    "template": "/api/tenants/{tenantId}/notifications/{id}/read",
+    "role": "PATIENT_P",
+    "scenario": "患者P标记通知首次已读",
+    "expected": "200/204",
+    "actualStatus": 200,
+    "bizCode": "",
+    "ok": true
+  },
+  {
+    "method": "PUT",
+    "template": "/api/tenants/{tenantId}/notifications/{id}/read",
+    "role": "PATIENT_Q",
+    "scenario": "患者Q不能标记P的通知已读",
+    "expected": "403/404",
+    "actualStatus": 404,
+    "bizCode": "NOTIFICATION_NOT_FOUND",
+    "ok": true
+  },
+  {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/operations/summary",
+    "role": "ADMIN_A",
+    "scenario": "管理员查运行观测摘要",
+    "expected": "200",
+    "actualStatus": 200,
+    "bizCode": "",
+    "ok": true
+  },
+  {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/operations/events",
+    "role": "ADMIN_A",
+    "scenario": "管理员查运行观测事件",
+    "expected": "200",
+    "actualStatus": 200,
+    "bizCode": "",
+    "ok": true
+  }
+]

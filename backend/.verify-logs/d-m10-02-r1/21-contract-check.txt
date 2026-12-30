@@ -1,0 +1,3 @@
+接口定义.json: PASS 101 paths/139 operations; refs/security/2GET/responses/cursor2048/limit1..50/stringBigint/minimalDTO
+接口定义-只读协商.json: PASS 108 paths/148 operations; refs/security/2GET/responses/cursor2048/limit1..50/stringBigint/minimalDTO
+接口定义-本人预约执行.json: PASS 114 paths/154 operations; refs/security/2GET/responses/cursor2048/limit1..50/stringBigint/minimalDTO

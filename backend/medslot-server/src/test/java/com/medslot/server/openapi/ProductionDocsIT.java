@@ -16,6 +16,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={"springdoc.api-docs.enabled=true","springdoc.swagger-ui.enabled=true"})
 @ActiveProfiles({"identity","dev-openapi","prod"})
+@org.junit.jupiter.api.extension.ExtendWith(com.medslot.server.TestSweeperLifecycleExtension.class)
 class ProductionDocsIT {
     static final String SCHEMA="docs_prod_"+UUID.randomUUID().toString().replace("-","");
     @DynamicPropertySource static void props(DynamicPropertyRegistry r){r.add("medslot.db.schema",()->SCHEMA);}

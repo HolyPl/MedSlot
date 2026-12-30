@@ -405,6 +405,101 @@ public final class OrderCandidateFacade {
     }
 
     /**
+     * D-M08-05 r2 §9.1: Strictly leased read-only authoritative snapshot for background workers.
+     * Uses {@link IdentityService#withLeasedReadOnlySnapshot} — ZERO token_hash read, ZERO Actor minted.
+     */
+    public static PatientAuthoritativeSnapshot readLeasedPatientAuthoritativeSnapshot(
+        IdentityService identity, IdentityService.LeasedReadOnlyRef lease, long expectedRevision,
+        Instant windowStart, Instant windowEnd, List<ResourceSearchRequest.Substitution> allowedSubstitutions
+    ) {
+        if (expectedRevision < 1 || windowStart == null || windowEnd == null || !windowStart.isBefore(windowEnd)) {
+            throw new IllegalArgumentException("invalid order revision or window");
+        }
+        var budgets = SearchBudgets.defaults();
+        var reader = new AvailabilitySnapshotReader(new com.fasterxml.jackson.databind.ObjectMapper());
+        List<ResourceSearchRequest.Substitution> subs = allowedSubstitutions == null ? List.of() : List.copyOf(allowedSubstitutions);
+
+        return identity.withLeasedReadOnlySnapshot(lease, leasedCtx -> {
+            IdentityService.PatientSnapshotContext adapted = new IdentityService.PatientSnapshotContext() {
+                public org.springframework.jdbc.core.JdbcTemplate jdbc() { return leasedCtx.jdbc(); }
+                public java.sql.Connection connection() { return leasedCtx.connection(); }
+                public Instant asOf() { return leasedCtx.asOf(); }
+                public Actor actor() { return null; }
+                public UUID tenantId() { return leasedCtx.tenantId(); }
+                public long deadlineNanos() { return leasedCtx.deadlineNanos(); }
+                public UUID patientId() { return leasedCtx.patientId(); }
+                public UUID orderId() { return leasedCtx.orderId(); }
+            };
+            return readSnapshotWithinOpenContext(adapted, leasedCtx.tenantId(), leasedCtx.orderId(),
+                expectedRevision, windowStart, windowEnd, subs, reader, budgets);
+        });
+    }
+
+    /**
+     * D-M08-05 r2 §10: Reads authoritative snapshot inside an already-open RR READ ONLY context
+     * (single connection, no nested transaction) to verify live facts against a cached tool ledger.
+     */
+    public static PatientAuthoritativeSnapshot readSnapshotWithinOpenContext(
+        IdentityService.PatientSnapshotContext ctx, UUID tenantId, UUID orderId, long expectedRevision,
+        Instant windowStart, Instant windowEnd, List<ResourceSearchRequest.Substitution> subs,
+        AvailabilitySnapshotReader reader, SearchBudgets budgets
+    ) {
+        Long currentRev = ctx.jdbc().queryForObject(
+            "SELECT max(revision) FROM exam_order_revision WHERE tenant_id = ? AND order_id = ?",
+            Long.class, tenantId, orderId);
+        if (currentRev == null) throw new IdentityService.NotFound();
+        if (currentRev != expectedRevision) throw new IdentityService.Conflict();
+
+        List<ResourceSearchRequest.Item> items = ctx.jdbc().query("""
+            SELECT b.item_id, b.rule_ref, s.digest
+            FROM exam_order_rule_binding b
+            JOIN exam_rule_snapshot s ON s.tenant_id = b.tenant_id AND s.id = b.rule_ref
+            WHERE b.tenant_id = ? AND b.order_id = ? AND b.revision = ?
+            ORDER BY b.item_id
+            """, (rs, n) -> new ResourceSearchRequest.Item(
+            rs.getObject(1, UUID.class),
+            rs.getObject(2, UUID.class),
+            rs.getString(3),
+            null, null), tenantId, orderId, expectedRevision);
+        if (items.isEmpty()) throw new IdentityService.Conflict();
+
+        var req = new ResourceSearchRequest.Request(orderId, expectedRevision, items,
+            windowStart, windowEnd, subs == null ? List.of() : subs);
+        Snapshot cfg = reader.read(ctx, req, budgets);
+        AuthorityFacts af = AuthorityFactsReader.readInSameSnapshot(ctx, cfg, windowStart, windowEnd, false);
+        String fDigest = computeFactsOnlyDigest(tenantId, orderId, expectedRevision, cfg, af);
+        return new PatientAuthoritativeSnapshot(req, cfg, af, fDigest);
+    }
+
+    /**
+     * D-M08-06 §2.1: Computes live FACTS_V3 digest inside an ALREADY-OPEN REPEATABLE READ, READ ONLY
+     * transaction connection so GET, SSE snapshot/reset, and formal preparation share ONE exact PG snapshot.
+     */
+    public String readFactsDigestWithinCurrentTx(
+        java.sql.Connection conn, UUID tenantId, UUID patientId, UUID orderId, long expectedRevision,
+        Instant windowStart, Instant windowEnd
+    ) {
+        var jdbc = new org.springframework.jdbc.core.JdbcTemplate(
+            new org.springframework.jdbc.datasource.SingleConnectionDataSource(conn, true));
+        Instant asOf = jdbc.queryForObject("SELECT clock_timestamp()", OffsetDateTime.class).toInstant();
+        long deadlineNanos = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+        IdentityService.PatientSnapshotContext ctx = new IdentityService.PatientSnapshotContext() {
+            public org.springframework.jdbc.core.JdbcTemplate jdbc() { return jdbc; }
+            public java.sql.Connection connection() { return conn; }
+            public Instant asOf() { return asOf; }
+            public Actor actor() { return null; }
+            public UUID tenantId() { return tenantId; }
+            public long deadlineNanos() { return deadlineNanos; }
+            public UUID patientId() { return patientId; }
+            public UUID orderId() { return orderId; }
+        };
+        return readSnapshotWithinOpenContext(ctx, tenantId, orderId, expectedRevision,
+            windowStart, windowEnd, List.of(),
+            new AvailabilitySnapshotReader(new com.fasterxml.jackson.databind.ObjectMapper()),
+            SearchBudgets.defaults()).factsDigest();
+    }
+
+    /**
      * Stage 2 of PATIENT-self read-only evaluation: pure in-memory evaluate + solve + two-layer verification
      * against a previously captured immutable {@link PatientAuthoritativeSnapshot}. Zero DB writes/locks.
      */
@@ -421,22 +516,107 @@ public final class OrderCandidateFacade {
             ProjectionStats.C_PATH, constraints, budgets, t0, deadlineNanos, routingMode, cpSat, null);
     }
 
+    /**
+     * D-M08-06 §2.1: Versioned canonical FACTS_V3 digest covering the complete authoritative fact vector E:
+     * tenant, order, revision, zone, window, coverage, bindings, resourceSafety, capabilityAndCompatibility,
+     * calendarAndMaintenance, stock, quotaAndBusinessDay, patientAndUnitDayVersions, and usageSubjectVersions.
+     * Wall-clock asOf is excluded so unchanged facts produce an identical digest; missing != version 0.
+     */
     private static String computeFactsOnlyDigest(UUID tenantId, UUID orderId, long revision, Snapshot cfg, AuthorityFacts af) {
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
-            StringBuilder sb = new StringBuilder("FACTS_V1|");
-            sb.append(tenantId).append('|').append(orderId).append('|').append(revision).append('|');
-            sb.append(cfg.asOf()).append('|').append(af.occupancyDayVersions().size()).append('|');
-            af.occupancyDayVersions().entrySet().stream()
-                .sorted(Map.Entry.comparingByKey(OccupancyDayKey.ORDER))
-                .forEach(e -> sb.append(e.getKey().subjectKind()).append(':').append(e.getKey().subjectId())
-                    .append(':').append(e.getKey().utcDay()).append('=').append(e.getValue()).append(';'));
+            StringBuilder sb = new StringBuilder();
+            appendLenPrefixed(sb, "FACTS_V3");
+            appendLenPrefixed(sb, tenantId.toString());
+            appendLenPrefixed(sb, orderId.toString());
+            appendLenPrefixed(sb, Long.toString(revision));
+            var zones = cfg.rulesByItem().values().stream()
+                .map(r -> r.policy() == null ? "" : Objects.toString(r.policy().zoneId(), ""))
+                .distinct().sorted().toList();
+            appendLenPrefixed(sb, "Z:" + String.join(",", zones));
+            appendLenPrefixed(sb, "WIN:" + cfg.readStart() + ".." + cfg.readEnd());
+            appendLenPrefixed(sb, "COV:" + (!cfg.intervalBudgetExceeded()) + ":" + af.allSourcesReady());
+
+            appendLenPrefixed(sb, "BND:" + cfg.bindings().size());
+            cfg.bindings().stream()
+                .sorted(Comparator.comparing(b -> b.itemId().toString()))
+                .forEach(b -> appendLenPrefixed(sb, b.itemId() + "|" + b.ruleDigest() + "|" + b.sourceVersion() + "|" + b.formatVersion()));
+
+            appendLenPrefixed(sb, "EQ:" + cfg.equipment().size());
+            cfg.equipment().entrySet().stream()
+                .sorted(Comparator.comparing(e -> e.getKey().toString()))
+                .forEach(e -> {
+                    var v = e.getValue();
+                    var caps = v.capabilities().stream().sorted().toList();
+                    appendLenPrefixed(sb, e.getKey() + "|" + v.version() + "|" + v.operatingStatus() + "|" + String.join(",", caps));
+                });
+
+            appendLenPrefixed(sb, "RM:" + cfg.rooms().size());
+            cfg.rooms().entrySet().stream()
+                .sorted(Comparator.comparing(e -> e.getKey().toString()))
+                .forEach(e -> {
+                    var v = e.getValue();
+                    var supp = v.supportedExams().stream().map(UUID::toString).sorted().toList();
+                    var comp = v.compatibleEquipment().stream().map(UUID::toString).sorted().toList();
+                    appendLenPrefixed(sb, e.getKey() + "|" + v.version() + "|" + v.operatingStatus()
+                        + "|EX:" + String.join(",", supp) + "|EQ:" + String.join(",", comp));
+                });
+
+            appendLenPrefixed(sb, "ST:" + cfg.staff().size());
+            cfg.staff().entrySet().stream()
+                .sorted(Comparator.comparing(e -> e.getKey().toString()))
+                .forEach(e -> {
+                    var v = e.getValue();
+                    var qEx = v.qualifiedExams().stream().map(UUID::toString).sorted().toList();
+                    var qEq = v.qualifiedEquipment().stream().map(UUID::toString).sorted().toList();
+                    appendLenPrefixed(sb, e.getKey() + "|" + v.resourceVersion() + "|" + v.memberVersion()
+                        + "|" + v.memberActive() + "|" + v.operatingStatus()
+                        + "|EX:" + String.join(",", qEx) + "|EQ:" + String.join(",", qEq));
+                });
+
+            appendLenPrefixed(sb, "CW:" + cfg.configurationWindows().size());
+            cfg.configurationWindows().entrySet().stream()
+                .sorted(Map.Entry.comparingByKey(ResourceKey.ORDER))
+                .forEach(e -> {
+                    StringBuilder wb = new StringBuilder();
+                    wb.append(e.getKey().kind()).append(':').append(e.getKey().resourceId()).append('=');
+                    for (var iv : e.getValue()) {
+                        wb.append(iv.start()).append('-').append(iv.end()).append(',');
+                    }
+                    appendLenPrefixed(sb, wb.toString());
+                });
+
+            appendLenPrefixed(sb, "SB:" + af.stockBalances().size());
             af.stockBalances().stream()
                 .sorted(Comparator.comparing(b -> b.consumableId().toString()))
-                .forEach(b -> sb.append("S:").append(b.consumableId()).append('=').append(b.version()).append(';'));
+                .forEach(b -> appendLenPrefixed(sb, b.consumableId() + "|" + b.version()
+                    + "|" + b.total() + "|" + b.reserved() + "|" + b.consumed()));
+
+            appendLenPrefixed(sb, "QB:" + cfg.quotaBuckets().size());
+            cfg.quotaBuckets().entrySet().stream()
+                .sorted(Comparator.comparing(e -> e.getKey().kind().name() + ":" + e.getKey().resourceId() + ":" + e.getKey().businessDate()))
+                .forEach(e -> appendLenPrefixed(sb, e.getValue().id() + "|" + e.getValue().version()
+                    + "|" + e.getValue().generalCapacity() + "|" + e.getValue().reservedCapacity()));
+
+            appendLenPrefixed(sb, "QU:" + af.quotaBalances().size());
             af.quotaBalances().stream()
                 .sorted(Comparator.comparing(b -> b.bucketId().toString()))
-                .forEach(b -> sb.append("Q:").append(b.bucketId()).append('=').append(b.usageVersion()).append(';'));
+                .forEach(b -> appendLenPrefixed(sb, b.bucketId() + "|" + b.definitionVersion()
+                    + "|" + b.usageVersion() + "|" + b.generalHeld() + "|" + b.generalUsed()));
+
+            appendLenPrefixed(sb, "ODV:" + af.occupancyDayVersions().size());
+            af.occupancyDayVersions().entrySet().stream()
+                .sorted(Map.Entry.comparingByKey(OccupancyDayKey.ORDER))
+                .forEach(e -> appendLenPrefixed(sb, e.getKey().subjectKind() + ":" + e.getKey().subjectId()
+                    + ":" + e.getKey().utcDay() + "=" + e.getValue()));
+
+            appendLenPrefixed(sb, "USV:" + af.usageSubjectVersions().size());
+            af.usageSubjectVersions().entrySet().stream()
+                .sorted(Comparator.comparing((Map.Entry<UsageSubjectKey, Long> e) -> e.getKey().subjectKind())
+                    .thenComparing(e -> e.getKey().subjectId().toString()))
+                .forEach(e -> appendLenPrefixed(sb, e.getKey().subjectKind() + ":" + e.getKey().subjectId()
+                    + "=" + e.getValue()));
+
             byte[] h = md.digest(sb.toString().getBytes(StandardCharsets.UTF_8));
             StringBuilder hex = new StringBuilder(64);
             for (byte b : h) {
@@ -445,8 +625,13 @@ public final class OrderCandidateFacade {
             }
             return hex.toString();
         } catch (Exception e) {
-            throw new IllegalStateException(e);
+            throw new IllegalStateException("FACTS_V3 digest computation failed", e);
         }
+    }
+
+    private static void appendLenPrefixed(StringBuilder sb, String s) {
+        String v = s == null ? "" : s;
+        sb.append(v.length()).append(':').append(v).append('|');
     }
 
     /**
@@ -463,6 +648,7 @@ public final class OrderCandidateFacade {
         PatientAuthoritativeSnapshot snap = readPatientAuthoritativeSnapshot(
             identity, patientActor, tenantId, orderId, expectedRevision,
             windowStart, windowEnd, constraints.allowedSubstitutions());
+        identity.admission().check(tenantId,patientActor.id(),com.medslot.infrastructure.overload.HighCostAdmission.Operation.BOOKING_PLAN,2);
         return solveOnSnapshot(tenantId, snap, constraints, totalBudgetMs, routingMode, cpSat);
     }
 
@@ -647,6 +833,7 @@ public final class OrderCandidateFacade {
             return new PatientSnapshotPair(req, cfg, af);
         });
 
+        identity.admission().check(tenantId,patientActor.id(),com.medslot.infrastructure.overload.HighCostAdmission.Operation.CHANGE_PLAN,2);
         return evaluateAndSolve(tenantId, initial.searchReq(), initial.cfg(), initial.facts(),
             ProjectionStats.C_PATH, constraints, budgets, t0, deadlineNanos, routingMode, cpSat, movableItemIds, null);
     }
@@ -706,12 +893,17 @@ public final class OrderCandidateFacade {
         long t0, long deadlineNanos, RoutingMode routingMode, CpSatDelegate cpSat,
         Set<UUID> movableItemIds, WaitlistSolveContext waitlistCtx
     ) {
+        try(var permit=waitlistCtx==null ? com.medslot.infrastructure.overload.ComputeAdmission.SHARED.acquire(tenantId) : null){
         UUID orderId = searchReq.orderId();
         Instant windowStart = searchReq.windowStart();
         Instant windowEnd = searchReq.windowEnd();
 
         // Step 2: Evaluate completely OUTSIDE the PG transaction!
+        com.medslot.infrastructure.observation.Observation.projection(projStats.redisHits(),projStats.pgRebuilds(),projStats.singleFlightMerged(),projStats.fullReloadCount(),projStats.pgUnitSqlCalls());
+        long observationFilterStart=System.nanoTime();
         EvaluationResult eval = InternalAvailabilityEvaluator.evaluate(cfg, searchReq, facts, budgets);
+        com.medslot.infrastructure.observation.Observation.correlation(tenantId,searchReq.orderId());
+        com.medslot.infrastructure.observation.Observation.emit(com.medslot.infrastructure.observation.Observation.Operation.SEARCH,com.medslot.infrastructure.observation.Observation.Stage.FILTER,com.medslot.infrastructure.observation.Observation.Outcome.OK,com.medslot.infrastructure.observation.Observation.Reason.NONE,observationFilterStart,null);
 
         // Resolve institution zone strictly from rule policy or explicit synthetic config (NEVER silent UTC fallback!)
         ZoneId institutionZone = resolveInstitutionZone(cfg, constraints.institutionZone());
@@ -751,9 +943,12 @@ public final class OrderCandidateFacade {
                 break;
             }
 
+            long observationSolveStart=System.nanoTime();
             TieredResult tiered = TieredOrderScheduler.solveWithDeadline(
                 built.problem(), constraints.topK(), deadlineNanos, routingMode, cpSat);
             lastTiered = tiered;
+            com.medslot.infrastructure.observation.Observation.emit(com.medslot.infrastructure.observation.Observation.Operation.SOLVE,com.medslot.infrastructure.observation.Observation.Stage.SOLVE,
+                tiered.report().status()==SolveStatus.FEASIBLE?com.medslot.infrastructure.observation.Observation.Outcome.OK:tiered.report().status()==SolveStatus.INFEASIBLE_IN_CANDIDATE_DOMAIN?com.medslot.infrastructure.observation.Observation.Outcome.REJECTED:com.medslot.infrastructure.observation.Observation.Outcome.UNKNOWN,com.medslot.infrastructure.observation.Observation.Reason.NONE,observationSolveStart,tiered.report().solutions().size());
 
             if (tiered.report().status() == SolveStatus.FEASIBLE && !tiered.report().solutions().isEmpty()) {
                 // Two-layer verification: IndependentScheduleVerifier + FixedScheduleVerifier (full order) + patient hard rules!
@@ -764,9 +959,11 @@ public final class OrderCandidateFacade {
                         "BUDGET_EXHAUSTED_BEFORE_VERIFY", tiered.escalations(), tiered.degradations());
                     break;
                 }
+                long observationVerifyStart=System.nanoTime();
                 verified = verifyAllAgainstRawSnapshot(cfg, facts, windowStart, windowEnd, budgets,
                     constraints, institutionZone, snapDigest, built.domainId(), tiered.report().solutions(),
                     built.bindings(), movableItemIds == null);
+                com.medslot.infrastructure.observation.Observation.emit(com.medslot.infrastructure.observation.Observation.Operation.VERIFY,com.medslot.infrastructure.observation.Observation.Stage.VERIFY,verified.isEmpty()?com.medslot.infrastructure.observation.Observation.Outcome.REJECTED:com.medslot.infrastructure.observation.Observation.Outcome.OK,com.medslot.infrastructure.observation.Observation.Reason.NONE,observationVerifyStart,verified.size());
                 if (verified.size() >= constraints.topK() || !built.truncated()) {
                     break;
                 }
@@ -781,6 +978,8 @@ public final class OrderCandidateFacade {
             windowStart, windowEnd, constraintDigest, snapDigest, lastBuilt.domainId(),
             usedRound, lastBuilt.truncated(), projStats, lastTiered, verified,
             lastBuilt.bindings(), cfg, facts, null);
+
+        }
     }
 
     private record FPathResolution(Snapshot cfg, AuthorityFacts facts, ProjectionStats stats) {}

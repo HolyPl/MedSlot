@@ -1,0 +1,197 @@
+[
+  {
+    "name": "AgentBookingAuthStateMachineTest",
+    "tests": "2",
+    "failures": "0",
+    "errors": "0",
+    "skipped": "0",
+    "time": "0.106",
+    "methods": [
+      {
+        "name": "s7a_exhaustiveBfsDepth6_andSecurityInvariants",
+        "time": "0.061",
+        "result": "PASS"
+      },
+      {
+        "name": "s7a_canonicalDigestDeterminismAndSensitivity",
+        "time": "0.028",
+        "result": "PASS"
+      }
+    ]
+  },
+  {
+    "name": "AgentChangeAuthStateMachineAndOracleTest",
+    "tests": "2",
+    "failures": "0",
+    "errors": "0",
+    "skipped": "0",
+    "time": "0.109",
+    "methods": [
+      {
+        "name": "bfsDepth7_changeAuthStateMachine_andDomainSeparatedDigests",
+        "time": "0.017",
+        "result": "PASS"
+      },
+      {
+        "name": "oracle1000_seed80804_targetSetDagAndNaiveIntervalBucketDiff",
+        "time": "0.089",
+        "result": "PASS"
+      }
+    ]
+  },
+  {
+    "name": "AgentPatientExecutionStateMachineTest",
+    "tests": "1",
+    "failures": "0",
+    "errors": "0",
+    "skipped": "0",
+    "time": "8.036",
+    "methods": [
+      {
+        "name": "bfsDepth8AllInvariantsAndNegativeControls",
+        "time": "8.035",
+        "result": "PASS"
+      }
+    ]
+  },
+  {
+    "name": "AgentPatientExecution06E2EIT",
+    "tests": "13",
+    "failures": "0",
+    "errors": "0",
+    "skipped": "1",
+    "time": "387.901",
+    "methods": [
+      {
+        "name": "r2_originalChallengeReplayAndViewMismatch",
+        "time": "7.21",
+        "result": "PASS"
+      },
+      {
+        "name": "b4_linuxDockerCpSatFiveItemHttpRank2HoldAndConfirm",
+        "time": "0.0",
+        "result": "SKIP"
+      },
+      {
+        "name": "r2_crossRunDifferentBodiesSameKeyAndSameChallengeDifferentKeys",
+        "time": "9.05",
+        "result": "PASS"
+      },
+      {
+        "name": "r2_authorizationInsertFailureRollsBackAcceptedChallenge",
+        "time": "6.87",
+        "result": "PASS"
+      },
+      {
+        "name": "r2_businessCutoffCapsTheDisplayedAndAuthorizedExpiry",
+        "time": "6.994",
+        "result": "PASS"
+      },
+      {
+        "name": "b3_childJvmHaltAfterTbBeforeT2AndNewPidHttpRecoverAllFourActions",
+        "time": "49.772",
+        "result": "PASS"
+      },
+      {
+        "name": "r2_formAndAgentConfirmationBothDirections",
+        "time": "15.104",
+        "result": "PASS"
+      },
+      {
+        "name": "b1_fullHttpBookingRank2PurposeIsolationSecurityAnd100ConcurrentIdempotency",
+        "time": "11.103",
+        "result": "PASS"
+      },
+      {
+        "name": "r2_exactHoldConfirmationBinding",
+        "time": "6.717",
+        "result": "PASS"
+      },
+      {
+        "name": "r2_authorizationStopLogoutAndExpiryRealLockCompetition",
+        "time": "36.016",
+        "result": "PASS"
+      },
+      {
+        "name": "b2_httpChangeReschedulePartialCancelClarifyAndFullRemainingCancel",
+        "time": "8.474",
+        "result": "PASS"
+      },
+      {
+        "name": "r2_fourActionsFiveWindowsThreeTrials",
+        "time": "214.661",
+        "result": "PASS"
+      },
+      {
+        "name": "r2_commandPersistenceFailureRollsBackEachFirstEffect",
+        "time": "11.23",
+        "result": "PASS"
+      }
+    ]
+  },
+  {
+    "name": "AgentBooking03E2EIT",
+    "tests": "4",
+    "failures": "0",
+    "errors": "0",
+    "skipped": "1",
+    "time": "644.873",
+    "methods": [
+      {
+        "name": "test3_concurrencyRacesAndAutoExpiryConservation",
+        "time": "17.481",
+        "result": "PASS"
+      },
+      {
+        "name": "test2_faultWindows4x10HoldAndConfirmWithRealChildJvmHalt",
+        "time": "598.551",
+        "result": "PASS"
+      },
+      {
+        "name": "test4_linuxDockerFiveItemCpSatSelectRank2",
+        "time": "0.0",
+        "result": "SKIP"
+      },
+      {
+        "name": "test1_fullTwoStepAuthSelectRank2AndSecurityBoundaries",
+        "time": "13.531",
+        "result": "PASS"
+      }
+    ]
+  },
+  {
+    "name": "AgentChange04E2EIT",
+    "tests": "5",
+    "failures": "0",
+    "errors": "0",
+    "skipped": "1",
+    "time": "635.75",
+    "methods": [
+      {
+        "name": "e2e4_concurrencyRacesStopOrdinaryFormCheckInAtRiskFreezeAndOutboxRelease",
+        "time": "10.825",
+        "result": "PASS"
+      },
+      {
+        "name": "e2e1_ordinaryAppointmentRescheduleRank2_partialCancelClarify_stopRun_andCancelWithConservationAudit",
+        "time": "9.189",
+        "result": "PASS"
+      },
+      {
+        "name": "e2e3_eightFaultWindowsEach10TrialsIncl20RealChildJvmHalts",
+        "time": "602.181",
+        "result": "PASS"
+      },
+      {
+        "name": "e2e5_linuxDockerRealCpSat5ItemRescheduleStrictlyRank2",
+        "time": "0.0",
+        "result": "SKIP"
+      },
+      {
+        "name": "e2e2_securityPurposeIsolationLoginRevokeAttemptTicketsAndJobIsolation",
+        "time": "8.934",
+        "result": "PASS"
+      }
+    ]
+  }
+]

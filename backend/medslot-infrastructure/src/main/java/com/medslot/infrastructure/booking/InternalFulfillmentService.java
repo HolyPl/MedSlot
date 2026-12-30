@@ -124,6 +124,7 @@ public final class InternalFulfillmentService {
                     jdbc.queryForObject("SELECT clock_timestamp()", OffsetDateTime.class).toInstant());
                 var nowOdt = OffsetDateTime.ofInstant(now, ZoneOffset.UTC);
 
+                var noticeBefore=com.medslot.infrastructure.notification.DelayEstimateNotificationSupport.capture(jdbc,tenantId,task.appointmentId(),task.id());
                 long newTaskVer = task.version() + 1;
                 jdbc.update("""
                     UPDATE exam_task SET status = 'WAITING', checked_in_at = ?, version = ?
@@ -139,6 +140,7 @@ public final class InternalFulfillmentService {
                     HoldEventEnvelope.taskCheckedInEventId(tenantId, task.id(), newTaskVer),
                     HoldEventEnvelope.taskCheckedIn(tenantId, task.id(), task.appointmentId(), newTaskVer, now));
 
+                com.medslot.infrastructure.notification.DelayEstimateNotificationSupport.changedInTx(jdbc,outbox,tenantId,task.appointmentId(),task.id(),noticeBefore);
                 return new TaskStateResult(task.id(), task.appointmentId(), task.itemId(), "WAITING", newTaskVer,
                     apptState.status(), apptState.version(), now, task.recoveryStatus(), task.recoveryReason(), false);
             });
@@ -523,6 +525,7 @@ public final class InternalFulfillmentService {
                 cb.onStage(FulfillmentFaultPoint.AFTER_COMPLETE_USAGE);
 
                 // Close patient actual usage + logically release plan allocations in the SAME transaction (no release hole!).
+                var noticeBefore=com.medslot.infrastructure.notification.DelayEstimateNotificationSupport.capture(jdbc,tenantId,task.appointmentId(),task.id());
                 long newTaskVer = task.version() + 1;
                 jdbc.update("""
                     UPDATE exam_task
@@ -573,6 +576,7 @@ public final class InternalFulfillmentService {
                         HoldEventEnvelope.appointmentCompletedEventId(tenantId, task.appointmentId(), apptState.version()),
                         HoldEventEnvelope.appointmentCompleted(tenantId, task.appointmentId(), apptState.version(), now));
                 }
+                com.medslot.infrastructure.notification.DelayEstimateNotificationSupport.changedInTx(jdbc,outbox,tenantId,task.appointmentId(),task.id(),noticeBefore);
                 cb.onStage(FulfillmentFaultPoint.AFTER_COMPLETE_OUTBOX);
 
                 return new TaskStateResult(task.id(), task.appointmentId(), task.itemId(), "COMPLETED", newTaskVer,

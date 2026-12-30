@@ -51,7 +51,13 @@ public final class ResourceSearchService {
         } catch (IdentityService.SnapshotUnavailable unavailable) {
             throw new ResourceSearchUnavailable(unavailable);
         }
-        return compute(snapshot, request);
+        identity.admission().check(tenantId,actor.id(),com.medslot.infrastructure.overload.HighCostAdmission.Operation.SEARCH,1);
+        com.medslot.infrastructure.observation.Observation.correlation(tenantId,request.orderId());long began=System.nanoTime();
+        try(var permit=com.medslot.infrastructure.overload.ComputeAdmission.SHARED.acquire(tenantId)){
+            var result=compute(snapshot,request);
+            com.medslot.infrastructure.observation.Observation.emit(com.medslot.infrastructure.observation.Observation.Operation.SEARCH,com.medslot.infrastructure.observation.Observation.Stage.FILTER,com.medslot.infrastructure.observation.Observation.Outcome.UNKNOWN,com.medslot.infrastructure.observation.Observation.Reason.NONE,began,result.configurationCandidates().size());
+            return result;
+        }
     }
 
     private void validateRequest(IdentityService.Actor actor, UUID tenantId, ResourceSearchRequest.Request request) {

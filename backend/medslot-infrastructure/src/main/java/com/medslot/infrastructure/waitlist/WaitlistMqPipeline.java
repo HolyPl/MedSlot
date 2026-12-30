@@ -73,7 +73,7 @@ public final class WaitlistMqPipeline {
                     var props = new AMQP.BasicProperties.Builder()
                         .contentType("application/json")
                         .deliveryMode(2)
-                        .messageId(ev.eventId())
+                        .messageId(ev.eventId()).headers(ev.traceHeaders())
                         .type(eventType)
                         .build();
                     ch.basicPublish(exchange, routingKey, true, props, ev.envelope().getBytes(StandardCharsets.UTF_8));

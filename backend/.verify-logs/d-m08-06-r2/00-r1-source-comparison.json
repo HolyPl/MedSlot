@@ -1,0 +1,11 @@
+{
+  "lockedAt": "2026-12-27T21:31:51.295444+08:00",
+  "sourceFiles": 49,
+  "sameAsR1": 45,
+  "changedFromR1": [
+    "backend/medslot-infrastructure/src/main/java/com/medslot/infrastructure/agent/AgentBookingExecutionService.java",
+    "backend/medslot-infrastructure/src/main/java/com/medslot/infrastructure/agent/AgentChangeExecutionService.java",
+    "backend/medslot-infrastructure/src/main/java/com/medslot/infrastructure/agent/AgentPatientExecutionService.java",
+    "backend/medslot-server/src/test/java/com/medslot/server/agent/AgentPatientExecution06E2EIT.java"
+  ]
+}

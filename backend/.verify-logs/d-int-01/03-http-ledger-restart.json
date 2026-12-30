@@ -1,0 +1,62 @@
+[
+  {
+    "method": "POST",
+    "template": "/api/auth/login",
+    "role": "PATIENT_P",
+    "scenario": "重启后患者P重新登录",
+    "expected": "200",
+    "actualStatus": 200,
+    "bizCode": "",
+    "ok": true
+  },
+  {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/appointments/{appointmentId}",
+    "role": "PATIENT_P",
+    "scenario": "重启后回查预约详情",
+    "expected": "200",
+    "actualStatus": 200,
+    "bizCode": "",
+    "ok": true
+  },
+  {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/booking-operations/{operationType}",
+    "role": "PATIENT_P",
+    "scenario": "重启后回查确认回执",
+    "expected": "200",
+    "actualStatus": 200,
+    "bizCode": "",
+    "ok": true
+  },
+  {
+    "method": "POST",
+    "template": "/api/tenants/{tenantId}/holds/{holdId}/confirm",
+    "role": "PATIENT_P",
+    "scenario": "重启后重放成功确认命令",
+    "expected": "200/201",
+    "actualStatus": 200,
+    "bizCode": "",
+    "ok": true
+  },
+  {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/appointments",
+    "role": "PATIENT_P",
+    "scenario": "重启后确认唯一预约记录",
+    "expected": "200",
+    "actualStatus": 200,
+    "bizCode": "",
+    "ok": true
+  },
+  {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/notifications",
+    "role": "PATIENT_P",
+    "scenario": "重启后回查通知列表",
+    "expected": "200",
+    "actualStatus": 200,
+    "bizCode": "",
+    "ok": true
+  }
+]

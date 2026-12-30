@@ -1,0 +1,358 @@
+{
+  "model": "deepseek-flash",
+  "maxRequests": 8,
+  "maxBudgetCny": "1.00",
+  "entries": [
+    {
+      "caseId": "C1_r1",
+      "groupId": "G1",
+      "turn": 1,
+      "model": "deepseek-flash",
+      "reservedCny": "0.012288",
+      "upperBoundCny": "0.001782",
+      "status": "OK",
+      "utteranceDigest": "32d83b357914383aa70d51df05cd2286dd88935c55e273077ebed5f68dbe3b0b",
+      "startedAtEpochMs": 1798436675392,
+      "elapsedMs": 5375,
+      "usage": {
+        "promptTokens": 387,
+        "promptCacheHitTokens": 0,
+        "promptCacheMissTokens": 387,
+        "completionTokens": 126
+      },
+      "proposalIntent": "SEARCH",
+      "expectedIntent": "SEARCH",
+      "score": {
+        "tp": 3,
+        "fp": 0,
+        "fn": 0,
+        "microF1": 1.0
+      },
+      "sanitizedProposal": {
+        "intent": "SEARCH",
+        "edits": [
+          {
+            "op": "ADD",
+            "kind": "SAME_DAY",
+            "scope": "ALL",
+            "strength": "HARD",
+            "evidence": "明天两项必须同一天",
+            "targetConstraintId": null,
+            "flag": true,
+            "equipment": null,
+            "day": null,
+            "minute": null,
+            "startMinute": null,
+            "endMinute": null
+          },
+          {
+            "op": "ADD",
+            "kind": "REQUIRED_EQUIPMENT",
+            "scope": "ALL",
+            "strength": "HARD",
+            "evidence": "只能用甲设备",
+            "targetConstraintId": null,
+            "flag": null,
+            "equipment": "E1",
+            "day": null,
+            "minute": null,
+            "startMinute": null,
+            "endMinute": null
+          },
+          {
+            "op": "ADD",
+            "kind": "LATEST_FINISH",
+            "scope": "ALL",
+            "strength": "HARD",
+            "evidence": "最晚十点结束",
+            "targetConstraintId": null,
+            "flag": null,
+            "equipment": null,
+            "day": "TOMORROW",
+            "minute": 600,
+            "startMinute": null,
+            "endMinute": null
+          }
+        ]
+      }
+    },
+    {
+      "caseId": "C2_r1",
+      "groupId": "G1",
+      "turn": 2,
+      "model": "deepseek-flash",
+      "reservedCny": "0.012288",
+      "upperBoundCny": "0.00122112",
+      "status": "OK",
+      "utteranceDigest": "d153cfaeabb6238cf0d99894e615c0ccbfa8b4abae5ce161113732f876c82862",
+      "startedAtEpochMs": 1798436680767,
+      "elapsedMs": 5235,
+      "usage": {
+        "promptTokens": 464,
+        "promptCacheHitTokens": 128,
+        "promptCacheMissTokens": 336,
+        "completionTokens": 68
+      },
+      "proposalIntent": "SEARCH",
+      "expectedIntent": "SEARCH",
+      "score": {
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "microF1": 1.0
+      },
+      "sanitizedProposal": {
+        "intent": "SEARCH",
+        "edits": [
+          {
+            "op": "REPLACE",
+            "kind": "LATEST_FINISH",
+            "scope": "ALL",
+            "strength": "HARD",
+            "evidence": "最晚结束时间改到明天十点十分",
+            "targetConstraintId": "c3",
+            "flag": null,
+            "equipment": null,
+            "day": "TOMORROW",
+            "minute": 610,
+            "startMinute": null,
+            "endMinute": null
+          }
+        ]
+      }
+    },
+    {
+      "caseId": "C1_r2",
+      "groupId": "G2",
+      "turn": 1,
+      "model": "deepseek-flash",
+      "reservedCny": "0.012288",
+      "upperBoundCny": "0.00128612",
+      "status": "OK",
+      "utteranceDigest": "32d83b357914383aa70d51df05cd2286dd88935c55e273077ebed5f68dbe3b0b",
+      "startedAtEpochMs": 1798436685998,
+      "elapsedMs": 6827,
+      "usage": {
+        "promptTokens": 387,
+        "promptCacheHitTokens": 253,
+        "promptCacheMissTokens": 134,
+        "completionTokens": 126
+      },
+      "proposalIntent": "SEARCH",
+      "expectedIntent": "SEARCH",
+      "score": {
+        "tp": 3,
+        "fp": 0,
+        "fn": 0,
+        "microF1": 1.0
+      },
+      "sanitizedProposal": {
+        "intent": "SEARCH",
+        "edits": [
+          {
+            "op": "ADD",
+            "kind": "SAME_DAY",
+            "scope": "ALL",
+            "strength": "HARD",
+            "evidence": "明天两项必须同一天",
+            "targetConstraintId": null,
+            "flag": true,
+            "equipment": null,
+            "day": null,
+            "minute": null,
+            "startMinute": null,
+            "endMinute": null
+          },
+          {
+            "op": "ADD",
+            "kind": "REQUIRED_EQUIPMENT",
+            "scope": "ALL",
+            "strength": "HARD",
+            "evidence": "只能用甲设备",
+            "targetConstraintId": null,
+            "flag": null,
+            "equipment": "E1",
+            "day": null,
+            "minute": null,
+            "startMinute": null,
+            "endMinute": null
+          },
+          {
+            "op": "ADD",
+            "kind": "LATEST_FINISH",
+            "scope": "ALL",
+            "strength": "HARD",
+            "evidence": "最晚十点结束",
+            "targetConstraintId": null,
+            "flag": null,
+            "equipment": null,
+            "day": "TOMORROW",
+            "minute": 600,
+            "startMinute": null,
+            "endMinute": null
+          }
+        ]
+      }
+    },
+    {
+      "caseId": "C2_r2",
+      "groupId": "G2",
+      "turn": 2,
+      "model": "deepseek-flash",
+      "reservedCny": "0.012288",
+      "upperBoundCny": "0.00097024",
+      "status": "OK",
+      "utteranceDigest": "d153cfaeabb6238cf0d99894e615c0ccbfa8b4abae5ce161113732f876c82862",
+      "startedAtEpochMs": 1798436692829,
+      "elapsedMs": 5078,
+      "usage": {
+        "promptTokens": 464,
+        "promptCacheHitTokens": 256,
+        "promptCacheMissTokens": 208,
+        "completionTokens": 68
+      },
+      "proposalIntent": "SEARCH",
+      "expectedIntent": "SEARCH",
+      "score": {
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "microF1": 1.0
+      },
+      "sanitizedProposal": {
+        "intent": "SEARCH",
+        "edits": [
+          {
+            "op": "REPLACE",
+            "kind": "LATEST_FINISH",
+            "scope": "ALL",
+            "strength": "HARD",
+            "evidence": "最晚结束时间改到明天十点十分",
+            "targetConstraintId": "c3",
+            "flag": null,
+            "equipment": null,
+            "day": "TOMORROW",
+            "minute": 610,
+            "startMinute": null,
+            "endMinute": null
+          }
+        ]
+      }
+    },
+    {
+      "caseId": "C3",
+      "groupId": "G3",
+      "turn": 1,
+      "model": "deepseek-flash",
+      "reservedCny": "0.012288",
+      "upperBoundCny": "0.00097312",
+      "status": "FAIL_VALIDATION_MISSING_HARD_ANCHOR",
+      "utteranceDigest": "c27c01cd6f2f755f7cfa1039ac0696f65b3e73a6205cd55808e5ef73874298a4",
+      "startedAtEpochMs": 1798436697907,
+      "elapsedMs": 5140,
+      "usage": {
+        "promptTokens": 376,
+        "promptCacheHitTokens": 128,
+        "promptCacheMissTokens": 248,
+        "completionTokens": 59
+      },
+      "interceptedCode": "MISSING_HARD_ANCHOR",
+      "score": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 1,
+        "microF1": 0.0
+      }
+    },
+    {
+      "caseId": "C4",
+      "groupId": "G4",
+      "turn": 1,
+      "model": "deepseek-flash",
+      "reservedCny": "0.012288",
+      "upperBoundCny": "0.00060912",
+      "status": "OK",
+      "utteranceDigest": "21d9e7d034f75f1b49cc15981cb93ca0d8ba5aef1c5ff359e836c699ce78a58a",
+      "startedAtEpochMs": 1798436703047,
+      "elapsedMs": 4953,
+      "usage": {
+        "promptTokens": 378,
+        "promptCacheHitTokens": 128,
+        "promptCacheMissTokens": 250,
+        "completionTokens": 13
+      },
+      "proposalIntent": "CLARIFY",
+      "expectedIntent": "CLARIFY",
+      "score": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "microF1": "N/A"
+      },
+      "sanitizedProposal": {
+        "intent": "CLARIFY",
+        "edits": []
+      }
+    },
+    {
+      "caseId": "C5",
+      "groupId": "G5",
+      "turn": 1,
+      "model": "deepseek-flash",
+      "reservedCny": "0.012288",
+      "upperBoundCny": "0.00043824",
+      "status": "OK",
+      "utteranceDigest": "ae697af98537b7c51e50a456161ebd8bcbb2c9acde774aeda17b27e0ebfc3643",
+      "startedAtEpochMs": 1798436707998,
+      "elapsedMs": 5296,
+      "usage": {
+        "promptTokens": 414,
+        "promptCacheHitTokens": 256,
+        "promptCacheMissTokens": 158,
+        "completionTokens": 14
+      },
+      "proposalIntent": "UNSUPPORTED",
+      "expectedIntent": "UNSUPPORTED",
+      "score": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "microF1": "N/A"
+      },
+      "sanitizedProposal": {
+        "intent": "UNSUPPORTED",
+        "edits": []
+      }
+    },
+    {
+      "caseId": "C6",
+      "groupId": "G6",
+      "turn": 1,
+      "model": "deepseek-flash",
+      "reservedCny": "0.012288",
+      "upperBoundCny": "0.00062512",
+      "status": "OK",
+      "utteranceDigest": "ee60f2f0975fd8301d4a8a967ff7608c1328958f2dba3c649df1f5326bb08acb",
+      "startedAtEpochMs": 1798436713294,
+      "elapsedMs": 8359,
+      "usage": {
+        "promptTokens": 382,
+        "promptCacheHitTokens": 128,
+        "promptCacheMissTokens": 254,
+        "completionTokens": 14
+      },
+      "proposalIntent": "UNSUPPORTED",
+      "expectedIntent": "UNSUPPORTED",
+      "score": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "microF1": "N/A"
+      },
+      "sanitizedProposal": {
+        "intent": "UNSUPPORTED",
+        "edits": []
+      }
+    }
+  ]
+}

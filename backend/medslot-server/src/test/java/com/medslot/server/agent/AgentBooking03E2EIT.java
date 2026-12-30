@@ -115,7 +115,7 @@ class AgentBooking03E2EIT {
         Env env = setupEnv("t1", 3);
         LocalDate tomorrow = LocalDate.now(SHANGHAI).plusDays(1);
         Instant wStart = ZonedDateTime.of(tomorrow, LocalTime.of(8, 0), SHANGHAI).toInstant();
-        Instant wEnd = ZonedDateTime.of(tomorrow.plusDays(1), LocalTime.of(18, 0), SHANGHAI).toInstant();
+        Instant wEnd = ZonedDateTime.of(tomorrow.plusDays(4), LocalTime.of(18, 0), SHANGHAI).toInstant();
         PatientConstraintInput pci = defaultPci();
 
         // Seed a completed TRIAL_READY read-only run for patA's order1
@@ -139,7 +139,7 @@ class AgentBooking03E2EIT {
         assertEquals(prep1.groupId(), prepReplay.groupId());
 
         BookingAgentException prepConflict = assertThrows(BookingAgentException.class, () ->
-            bookingService.prepareBooking(env.patA(), env.tid(), roRun1, "prep-cmd-1", wStart, wEnd.plusSeconds(3600), pci, RoutingMode.FORCE_JAVA));
+            bookingService.prepareBooking(env.patA(), env.tid(), roRun1, "prep-cmd-1", wStart, wEnd, pci, RoutingMode.AUTO));
         assertEquals(409, prepConflict.httpStatus());
         assertEquals("IDEMPOTENCY_KEY_REUSED", prepConflict.code());
 
@@ -477,7 +477,7 @@ class AgentBooking03E2EIT {
         Env env = setupEnv("t3", 8);
         LocalDate tomorrow = LocalDate.now(SHANGHAI).plusDays(1);
         Instant wStart = ZonedDateTime.of(tomorrow, LocalTime.of(8, 0), SHANGHAI).toInstant();
-        Instant wEnd = ZonedDateTime.of(tomorrow.plusDays(2), LocalTime.of(18, 0), SHANGHAI).toInstant();
+        Instant wEnd = ZonedDateTime.of(tomorrow.plusDays(4), LocalTime.of(18, 0), SHANGHAI).toInstant();
         PatientConstraintInput pci = defaultPci();
         ExecutorService pool = Executors.newFixedThreadPool(4);
 

@@ -41,7 +41,7 @@ import org.springframework.test.context.DynamicPropertySource;
  * 3. Real unattended background auto-expiry via IncidentBackgroundWorker (no manual sweep call, no HTTP GET) opening recovery_case rows.
  * 4. Real PG single-root-tx batch commit latency benchmark for 2, 5, and 10 appointments (10 independent batches each).
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties="medslot.notice.worker.enabled=false")
 @ActiveProfiles({"identity", "dev-openapi"})
 @ExtendWith(TestSweeperLifecycleExtension.class)
 class RecoveryPublish03BR2E2EIT {
@@ -144,6 +144,19 @@ class RecoveryPublish03BR2E2EIT {
         assertEquals(slot0, db.queryForObject(
             "SELECT hi.service_start FROM exam_task t JOIN hold_item hi ON (hi.tenant_id,hi.hold_id,hi.item_id)=(t.tenant_id,t.hold_id,t.item_id) WHERE t.tenant_id=? AND t.id=?",
             OffsetDateTime.class, env3.tid(), cC.taskId()).toInstant());
+        var notices=new com.medslot.infrastructure.notification.PatientNotificationService(identity.dataSource(),identity);
+        while(notices.drain("recovery-notice")>0){}
+        for(var env:List.of(env2,env3)) {
+            assertEquals(env.patients().size(),db.queryForObject("SELECT count(*) FROM patient_notification WHERE tenant_id=? AND kind='RECOVERY_RESULT'",Integer.class,env.tid()));
+            for(UUID patient:env.patients()) {
+                var actor=identity.authenticate(env.patientTokens().get(env.patients().indexOf(patient)));
+                var page=notices.list(actor,env.tid(),false,20,null);
+                assertEquals(1,page.items().size());assertTrue(page.items().getFirst().current());
+                assertEquals("RECOVERY_RESULT",page.items().getFirst().kind());
+                assertFalse(page.items().getFirst().display().toString().contains("sourceTask"));
+            }
+        }
+        System.out.println("NOTICE_RECOVERY_PER_PATIENT_PASS recipients=5");
     }
 
     // =========================================================================

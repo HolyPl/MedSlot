@@ -10,6 +10,35 @@ import org.springframework.transaction.support.TransactionTemplate;
 import static org.junit.jupiter.api.Assertions.*;
 
 class DatabaseMigrationIT {
+    @Test void v55WithDataUpgradesCleanlyToV56AndEnforcesChangeConstraints() {
+        var ds = DatabaseMigrations.environmentDataSource();
+        var jdbc = new JdbcTemplate(ds);
+        var schema = "v55_to_v56_" + UUID.randomUUID().toString().replace("-", "");
+        try {
+            Flyway.configure().dataSource(ds).schemas(schema).defaultSchema(schema)
+                .locations("classpath:db/migration", "classpath:db/outbox").target("55").cleanDisabled(true).load().migrate();
+            UUID tenant = UUID.randomUUID(), principal = UUID.randomUUID(), patient = UUID.randomUUID(),
+                order = UUID.randomUUID(), runId = UUID.randomUUID(), sessionId = UUID.randomUUID();
+            jdbc.update("INSERT INTO " + schema + ".tenant(id,tenant_key,name) VALUES (?,'v55-upg','V55 Upgrade')", tenant);
+            jdbc.update("INSERT INTO " + schema + ".principal(id,tenant_id,username,password_hash) VALUES (?,?,'p55','unused')", principal, tenant);
+            jdbc.update("INSERT INTO " + schema + ".patient(id,tenant_id,code,name) VALUES (?,?,'pat55','Pat 55')", patient, tenant);
+            jdbc.update("INSERT INTO " + schema + ".exam_order(tenant_id,id,patient_id,created_by) VALUES (?,?,?,?)", tenant, order, patient, principal);
+            jdbc.update("INSERT INTO " + schema + ".agent_session(tenant_id,id,principal_id,patient_id) VALUES (?,?,?,?)",
+                tenant, sessionId, principal, patient);
+            jdbc.update("INSERT INTO " + schema + ".agent_run(tenant_id,id,session_id,principal_id,patient_id,order_id,order_revision,phase,budget,run_kind) VALUES (?,?,?,?,?,?,1,'TRIAL_READY','{}'::jsonb,'READ_ONLY')",
+                tenant, runId, sessionId, principal, patient, order);
+
+            DatabaseMigrations.configure(ds, schema).migrate();
+
+            assertEquals("READ_ONLY", jdbc.queryForObject("SELECT run_kind FROM " + schema + ".agent_run WHERE tenant_id=? AND id=?", String.class, tenant, runId));
+            // V56 table agent_attempt_ticket exists and enforces attempt_no BETWEEN 1 AND 3
+            assertThrows(org.springframework.dao.DataIntegrityViolationException.class, () ->
+                jdbc.update("INSERT INTO " + schema + ".agent_attempt_ticket(tenant_id,run_id,action_id,attempt_no,fence) VALUES (?,?,'a1',4,1)", tenant, runId));
+        } finally {
+            jdbc.execute("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
+        }
+    }
+
     @Test void fulfillmentUpgradePreservesV40HoldReceiptsAndEnforcesActualUsageConstraints() {
         var ds = DatabaseMigrations.environmentDataSource();
         var jdbc = new JdbcTemplate(ds);
@@ -303,6 +332,7 @@ class DatabaseMigrationIT {
             jdbc.update("INSERT INTO " + schema + ".principal(id,tenant_id,username,password_hash) VALUES (?,?,'p1','unused')", principal, tenant);
             jdbc.update("INSERT INTO " + schema + ".patient(id,tenant_id,code,name) VALUES (?,?,'pat1','Pat 1')", patient, tenant);
             jdbc.update("INSERT INTO " + schema + ".exam_order(tenant_id,id,patient_id,created_by) VALUES (?,?,?,?)", tenant, order, patient, principal);
+            jdbc.update("INSERT INTO " + schema + ".exam_order_revision(tenant_id,order_id,revision,created_by) VALUES (?,?,1,?)", tenant, order, principal);
             jdbc.update("INSERT INTO " + schema + ".agent_session(tenant_id,id,principal_id,patient_id) VALUES (?,?,?,?)", tenant, sess, principal, patient);
             jdbc.update("INSERT INTO " + schema + ".agent_run(tenant_id,id,session_id,principal_id,patient_id,order_id,order_revision,phase,budget) VALUES (?,?,?,?,?,?,1,'TRIAL_READY','{}'::jsonb)",
                 tenant, roRun, sess, principal, patient, order);
@@ -372,6 +402,137 @@ class DatabaseMigrationIT {
             assertThrows(org.springframework.dao.DataIntegrityViolationException.class, () ->
                 jdbc.update("UPDATE " + schema + ".agent_booking_action SET auth_session_ref=? WHERE tenant_id=? AND run_id=? AND action_id='prep-1'",
                     sRef, tenant, execRun));
+
+            // V57 verification: origin_auth_session_ref nullable for legacy rows, immutable once bound, logout/cleanup NOT blocked!
+            assertNull(jdbc.queryForObject("SELECT origin_auth_session_ref FROM " + schema + ".agent_run WHERE tenant_id=? AND id=?",
+                UUID.class, tenant, roRun));
+            UUID v57Run = UUID.randomUUID();
+            jdbc.update("""
+                INSERT INTO %s.agent_run(tenant_id,id,session_id,principal_id,patient_id,order_id,order_revision,
+                    phase,budget,run_kind,origin_auth_session_ref)
+                VALUES (?,?,?,?,?,?,1,'RUNNING','{}'::jsonb,'READ_ONLY',?)
+                """.formatted(schema), tenant, v57Run, sess, principal, patient, order, genRef);
+            assertEquals(genRef, jdbc.queryForObject("SELECT origin_auth_session_ref FROM " + schema + ".agent_run WHERE tenant_id=? AND id=?",
+                UUID.class, tenant, v57Run));
+            // Immutable once bound
+            assertThrows(org.springframework.dao.DataIntegrityViolationException.class, () ->
+                jdbc.update("UPDATE " + schema + ".agent_run SET origin_auth_session_ref=? WHERE tenant_id=? AND id=?",
+                    UUID.randomUUID(), tenant, v57Run));
+            // Logout / auth_session deletion MUST NOT be blocked by agent_run.origin_auth_session_ref!
+            assertEquals(1, jdbc.update("DELETE FROM " + schema + ".auth_session WHERE token_hash=?", "a".repeat(64)));
+
+            // V58 verification: agent_execution_challenge XOR, single-OPEN unique index, immutability & agent_execution_command!
+            UUID planId = UUID.randomUUID();
+            UUID grpId = UUID.randomUUID();
+            jdbc.update("""
+                INSERT INTO %s.schedule_plan(tenant_id,id,owner_principal_id,patient_id,order_id,order_revision,
+                    group_id,rank,plan_digest,format_version,canonical_plan,constraints,snapshot_digest,domain_id,
+                    expires_at,state,purpose,agent_run_id)
+                VALUES (?,?,?,?,?,?,?,1,?,3,'{}'::jsonb,'{}'::jsonb,?,?,clock_timestamp()+interval '5 min','VERIFIED','AGENT',?)
+                """.formatted(schema), tenant, planId, principal, patient, order, 1L, grpId, "1".repeat(64), "2".repeat(64), "3".repeat(64), execRun);
+            // Purpose='AGENT' without agent_run_id MUST fail CHECK constraint
+            assertThrows(org.springframework.dao.DataIntegrityViolationException.class, () ->
+                jdbc.update("""
+                    INSERT INTO %s.schedule_plan(tenant_id,id,owner_principal_id,patient_id,order_id,order_revision,
+                        group_id,rank,plan_digest,format_version,canonical_plan,constraints,snapshot_digest,domain_id,
+                        expires_at,state,purpose,agent_run_id)
+                    VALUES (?,?,?,?,?,?,?,2,?,3,'{}'::jsonb,'{}'::jsonb,?,?,clock_timestamp()+interval '5 min','VERIFIED','AGENT',NULL)
+                    """.formatted(schema), tenant, UUID.randomUUID(), principal, patient, order, 1L, grpId, "1".repeat(64), "2".repeat(64), "3".repeat(64)));
+
+            UUID ch1 = UUID.randomUUID();
+            jdbc.update("""
+                INSERT INTO %s.agent_execution_challenge(tenant_id,id,run_id,stage_version,action,option_kind,
+                    plan_id,hold_id,change_id,object_version,view_digest,action_digest,binding_digest,display_view,expires_at,state)
+                VALUES (?,?,?,1,'CREATE_HOLD','PLAN',?,NULL,NULL,1,?,?,?,'{}'::jsonb,clock_timestamp()+interval '2 min','OPEN')
+                """.formatted(schema), tenant, ch1, execRun, planId, "4".repeat(64), "5".repeat(64), "6".repeat(64));
+            // Second OPEN challenge on same run MUST fail unique index
+            assertThrows(org.springframework.dao.DataIntegrityViolationException.class, () ->
+                jdbc.update("""
+                    INSERT INTO %s.agent_execution_challenge(tenant_id,id,run_id,stage_version,action,option_kind,
+                        plan_id,hold_id,change_id,object_version,view_digest,action_digest,binding_digest,display_view,expires_at,state)
+                    VALUES (?,?,?,1,'CREATE_HOLD','PLAN',?,NULL,NULL,1,?,?,?,'{}'::jsonb,clock_timestamp()+interval '2 min','OPEN')
+                    """.formatted(schema), tenant, UUID.randomUUID(), execRun, planId, "4".repeat(64), "5".repeat(64), "6".repeat(64)));
+            // Binding column mutation MUST fail trigger
+            assertThrows(org.springframework.dao.DataIntegrityViolationException.class, () ->
+                jdbc.update("UPDATE " + schema + ".agent_execution_challenge SET view_digest=? WHERE tenant_id=? AND id=?",
+                    "9".repeat(64), tenant, ch1));
+            // Transition OPEN -> ACCEPTED succeeds, then ACCEPTED -> REJECTED MUST fail trigger
+            assertEquals(1, jdbc.update("UPDATE " + schema + ".agent_execution_challenge SET state='ACCEPTED' WHERE tenant_id=? AND id=?",
+                tenant, ch1));
+            assertThrows(org.springframework.dao.DataIntegrityViolationException.class, () ->
+                jdbc.update("UPDATE " + schema + ".agent_execution_challenge SET state='REJECTED' WHERE tenant_id=? AND id=?",
+                    tenant, ch1));
+
+            // agent_execution_command PK & replay check
+            UUID cmdKey = UUID.randomUUID();
+            jdbc.update("""
+                INSERT INTO %s.agent_execution_command(tenant_id,principal_id,idempotency_key,request_digest,
+                    origin_auth_session_ref,command_kind,run_id,challenge_id,outcome_ref,http_status,response_stage)
+                VALUES (?,?,?,?,?,'PREPARE_BOOKING',?,?,'ok',201,'WAIT_HOLD_AUTH')
+                """.formatted(schema), tenant, principal, cmdKey, "7".repeat(64), genRef, execRun, ch1);
+            assertThrows(org.springframework.dao.DataIntegrityViolationException.class, () ->
+                jdbc.update("""
+                    INSERT INTO %s.agent_execution_command(tenant_id,principal_id,idempotency_key,request_digest,
+                        origin_auth_session_ref,command_kind,run_id,challenge_id,outcome_ref,http_status,response_stage)
+                    VALUES (?,?,?,?,?,'PREPARE_BOOKING',?,?,'ok',201,'WAIT_HOLD_AUTH')
+                    """.formatted(schema), tenant, principal, cmdKey, "8".repeat(64), genRef, execRun, ch1));
+        } finally {
+            jdbc.execute("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
+        }
+    }
+
+    @Test void v58ToV59UpgradeAddsPatientBookingPreferenceAndEnforcesConstraints() {
+        var ds = DatabaseMigrations.environmentDataSource();
+        var jdbc = new JdbcTemplate(ds);
+        var schema = "v58_to_v59_" + UUID.randomUUID().toString().replace("-", "");
+        try {
+            Flyway.configure().dataSource(ds).schemas(schema).defaultSchema(schema)
+                .locations("classpath:db/migration", "classpath:db/outbox").target("58").cleanDisabled(true).load().migrate();
+            UUID tenant = UUID.randomUUID(), principal = UUID.randomUUID(), patient = UUID.randomUUID();
+            jdbc.update("INSERT INTO " + schema + ".tenant(id,tenant_key,name) VALUES (?,'v59-upg','V59 Upgrade')", tenant);
+            jdbc.update("INSERT INTO " + schema + ".principal(id,tenant_id,username,password_hash) VALUES (?,?,'p59','unused')", principal, tenant);
+            jdbc.update("INSERT INTO " + schema + ".patient(id,tenant_id,code,name) VALUES (?,?,'pat59','Pat 59')", patient, tenant);
+
+            var upgrade = DatabaseMigrations.configure(ds, schema);
+            assertEquals(1, upgrade.info().pending().length);
+            assertEquals(1, upgrade.migrate().migrationsExecuted);
+
+            // No default rows created or backfilled.
+            assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM " + schema + ".patient_booking_preference", Integer.class));
+
+            // ACTIVE without value/consented_at/consent_principal_id rejected.
+            assertThrows(org.springframework.dao.DataIntegrityViolationException.class, () ->
+                jdbc.update("INSERT INTO " + schema + ".patient_booking_preference(tenant_id,patient_id,value,state,version,consented_at,consent_principal_id) VALUES (?,?,NULL,'ACTIVE',1,clock_timestamp(),?)",
+                    tenant, patient, principal));
+            assertThrows(org.springframework.dao.DataIntegrityViolationException.class, () ->
+                jdbc.update("INSERT INTO " + schema + ".patient_booking_preference(tenant_id,patient_id,value,state,version,consented_at,consent_principal_id) VALUES (?,?,'MORNING','ACTIVE',1,NULL,?)",
+                    tenant, patient, principal));
+            // Unknown enum rejected.
+            assertThrows(org.springframework.dao.DataIntegrityViolationException.class, () ->
+                jdbc.update("INSERT INTO " + schema + ".patient_booking_preference(tenant_id,patient_id,value,state,version,consented_at,consent_principal_id) VALUES (?,?,'NIGHT','ACTIVE',1,clock_timestamp(),?)",
+                    tenant, patient, principal));
+            // version <= 0 rejected.
+            assertThrows(org.springframework.dao.DataIntegrityViolationException.class, () ->
+                jdbc.update("INSERT INTO " + schema + ".patient_booking_preference(tenant_id,patient_id,value,state,version,consented_at,consent_principal_id) VALUES (?,?,'MORNING','ACTIVE',0,clock_timestamp(),?)",
+                    tenant, patient, principal));
+
+            // Valid ACTIVE row succeeds; duplicate PK rejected.
+            assertEquals(1, jdbc.update("INSERT INTO " + schema + ".patient_booking_preference(tenant_id,patient_id,value,state,version,consented_at,consent_principal_id) VALUES (?,?,'MORNING','ACTIVE',1,clock_timestamp(),?)",
+                tenant, patient, principal));
+            // REVOKED / DELETED with lingering value or consent metadata rejected.
+            assertThrows(org.springframework.dao.DataIntegrityViolationException.class, () ->
+                jdbc.update("UPDATE " + schema + ".patient_booking_preference SET state='REVOKED' WHERE tenant_id=? AND patient_id=?",
+                    tenant, patient));
+            assertEquals(1, jdbc.update("UPDATE " + schema + ".patient_booking_preference SET state='REVOKED', value=NULL, consented_at=NULL, consent_principal_id=NULL, version=2 WHERE tenant_id=? AND patient_id=?",
+                tenant, patient));
+            assertEquals(1, jdbc.update("UPDATE " + schema + ".patient_booking_preference SET state='DELETED', value=NULL, consented_at=NULL, consent_principal_id=NULL, version=3 WHERE tenant_id=? AND patient_id=?",
+                tenant, patient));
+
+            // Existing patient row preserved intact; unknown patient FK rejected.
+            assertEquals("Pat 59", jdbc.queryForObject("SELECT name FROM " + schema + ".patient WHERE tenant_id=? AND id=?", String.class, tenant, patient));
+            assertThrows(org.springframework.dao.DataIntegrityViolationException.class, () ->
+                jdbc.update("INSERT INTO " + schema + ".patient_booking_preference(tenant_id,patient_id,value,state,version,consented_at,consent_principal_id) VALUES (?,?,'MORNING','ACTIVE',1,clock_timestamp(),?)",
+                    tenant, UUID.randomUUID(), principal));
         } finally {
             jdbc.execute("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
         }

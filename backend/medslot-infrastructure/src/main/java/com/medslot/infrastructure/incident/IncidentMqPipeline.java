@@ -116,7 +116,7 @@ public final class IncidentMqPipeline implements AutoCloseable {
                     var props = new AMQP.BasicProperties.Builder()
                         .contentType("application/json")
                         .deliveryMode(2)
-                        .messageId(ev.eventId())
+                        .messageId(ev.eventId()).headers(ev.traceHeaders())
                         .type(eventType)
                         .build();
                     ch.basicPublish(exchangeName, rk, true, props, ev.envelope().getBytes(StandardCharsets.UTF_8));

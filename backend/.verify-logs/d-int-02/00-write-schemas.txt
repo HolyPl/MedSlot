@@ -1,0 +1,98 @@
+﻿PATCH  /api/tenants/{id}  params=['path:id*']
+  BODY: {"name*": "string", "expectedVersion*": "integer"}
+PATCH  /api/tenants/{tenantId}/accounts/{id}  params=['path:tenantId*', 'path:id*']
+  BODY: {"active*": "boolean", "expectedVersion*": "integer"}
+PUT    /api/tenants/{tenantId}/accounts/{id}/password  params=['path:tenantId*', 'path:id*']
+  BODY: {"password*": "string", "expectedVersion*": "integer"}
+PUT    /api/tenants/{tenantId}/accounts/{id}/roles  params=['path:tenantId*', 'path:id*']
+  BODY: {"roles*": [{"enum": ["ADMIN", "EXAM_STAFF"]}], "expectedVersion*": "integer"}
+POST   /api/tenants/{tenantId}/appointments/{appointmentId}/cancel  params=['header:Idempotency-Key*', 'path:tenantId*', 'path:appointmentId*']
+  BODY: {"planId*": "string", "planDigest*": "string", "expectedVersion*": "integer"}
+POST   /api/tenants/{tenantId}/appointments/{appointmentId}/change-plans  params=['path:tenantId*', 'path:appointmentId*']
+  BODY: {"action*": {"enum": ["CANCEL", "RESCHEDULE"]}, "expectedVersion*": "integer", "reason*": "string", "taskIds": ["string"], "windowStart": "string", "windowEnd": "string", "topK": "integer", "constraints": {"perItemAllowedWindows": {}, "requiredStaffIds": {}, "requiredEquipmentIds": {}, "preferredStaffIds": {}, "preferredEquipmentIds": {}, "preferredWindows": {}, "latestServiceEnd": "string", "sameDayRequired": "boolean", "allowCrossDay": "boolean"}}
+POST   /api/tenants/{tenantId}/appointments/{appointmentId}/reschedule  params=['header:Idempotency-Key*', 'path:tenantId*', 'path:appointmentId*']
+  BODY: {"planId*": "string", "planDigest*": "string", "expectedVersion*": "integer"}
+POST   /api/tenants/{tenantId}/consumables  params=['path:tenantId*']
+  BODY: {"id*": "string", "departmentId*": "string", "code*": "string", "name*": "string", "quantityUnit*": "string", "initialQuantity*": "integer"}
+POST   /api/tenants/{tenantId}/departments  params=['path:tenantId*']
+  BODY: {"code*": "string", "name*": "string"}
+POST   /api/tenants/{tenantId}/departments/{departmentId}/equipment  params=['path:tenantId*', 'path:departmentId*']
+  BODY: {"code*": "string", "name*": "string", "typeCode*": "string"}
+PATCH  /api/tenants/{tenantId}/departments/{departmentId}/equipment/{id}  params=['path:tenantId*', 'path:departmentId*', 'path:id*']
+  BODY: {"name*": "string", "typeCode*": "string", "expectedVersion*": "integer"}
+PUT    /api/tenants/{tenantId}/departments/{departmentId}/equipment/{id}/capabilities  params=['path:tenantId*', 'path:departmentId*', 'path:id*']
+  BODY: {"expectedVersion*": "integer", "codes*": ["string"]}
+POST   /api/tenants/{tenantId}/departments/{departmentId}/rooms  params=['path:tenantId*', 'path:departmentId*']
+  BODY: {"code*": "string", "name*": "string"}
+PATCH  /api/tenants/{tenantId}/departments/{departmentId}/rooms/{id}  params=['path:tenantId*', 'path:departmentId*', 'path:id*']
+  BODY: {"name*": "string", "expectedVersion*": "integer"}
+PUT    /api/tenants/{tenantId}/departments/{departmentId}/rooms/{id}/compatible-equipment  params=['path:tenantId*', 'path:departmentId*', 'path:id*']
+  BODY: {"expectedVersion*": "integer", "equipmentIds*": ["string"]}
+PUT    /api/tenants/{tenantId}/departments/{departmentId}/rooms/{id}/supported-exam-items  params=['path:tenantId*', 'path:departmentId*', 'path:id*']
+  BODY: {"expectedVersion*": "integer", "examItemIds*": ["string"]}
+POST   /api/tenants/{tenantId}/departments/{departmentId}/staff  params=['path:tenantId*', 'path:departmentId*']
+  BODY: {"code*": "string", "name*": "string"}
+PATCH  /api/tenants/{tenantId}/departments/{departmentId}/staff/{id}  params=['path:tenantId*', 'path:departmentId*', 'path:id*']
+  BODY: {"name*": "string", "expectedVersion*": "integer"}
+PATCH  /api/tenants/{tenantId}/departments/{departmentId}/staff/{id}/status  params=['path:tenantId*', 'path:departmentId*', 'path:id*']
+  BODY: {"active*": "boolean", "expectedVersion*": "integer"}
+POST   /api/tenants/{tenantId}/departments/{departmentId}/staff/{staffId}/resource  params=['path:tenantId*', 'path:departmentId*', 'path:staffId*']
+  BODY: {"kind*": {"enum": ["DOCTOR", "TECHNICIAN"]}}
+PUT    /api/tenants/{tenantId}/departments/{departmentId}/staff/{staffId}/resource  params=['path:tenantId*', 'path:departmentId*', 'path:staffId*']
+  BODY: {"kind*": {"enum": ["DOCTOR", "TECHNICIAN"]}, "expectedVersion*": "integer"}
+PUT    /api/tenants/{tenantId}/departments/{departmentId}/staff/{staffId}/resource/qualifications  params=['path:tenantId*', 'path:departmentId*', 'path:staffId*']
+  BODY: {"expectedVersion*": "integer", "examItemIds*": ["string"], "equipmentIds*": ["string"]}
+PATCH  /api/tenants/{tenantId}/departments/{id}  params=['path:tenantId*', 'path:id*']
+  BODY: {"name*": "string", "expectedVersion*": "integer"}
+POST   /api/tenants/{tenantId}/exam-items  params=['path:tenantId*']
+  BODY: {"code*": "string", "name*": "string", "categoryCode*": "string", "description*": "string"}
+PUT    /api/tenants/{tenantId}/exam-items/{examId}/booking-policy  params=['path:tenantId*', 'path:examId*']
+  BODY: {"expectedVersion*": "integer", "rules*": {"zoneId*": "string", "firstDate*": "string", "lastDate*": "string", "minLeadSeconds*": "integer", "maxLeadSeconds*": "integer", "cancellationAllowed*": "boolean", "cancellationNoticeSeconds*": "integer", "rescheduleAllowed*": "boolean", "rescheduleNoticeSeconds*": "integer", "waitlistAllowed*": "boolean", "existingBookingWaitlistAllowed*": "boolean", "invitationTtlSeconds*": "integer", "waitlistNoticeSeconds*": "integer", "waitlistOrder*": {"enum": ["REGISTRATION_ORDER", "AUTHORIZED_PRIORITY_THEN_REGISTRATION"]}}}
+PUT    /api/tenants/{tenantId}/exam-items/{examId}/consumables  params=['path:tenantId*', 'path:examId*']
+  BODY: {"expectedVersion*": "integer", "needs*": [{"consumableId*": "string", "quantity*": "integer"}]}
+POST   /api/tenants/{tenantId}/exam-items/{examId}/rules  params=['path:tenantId*', 'path:examId*']
+  BODY: {"expectedVersion*": "integer", "changeReason*": "string"}
+PUT    /api/tenants/{tenantId}/exam-items/{id}  params=['path:tenantId*', 'path:id*']
+  BODY: {"name*": "string", "categoryCode*": "string", "description*": "string", "expectedVersion*": "integer"}
+PUT    /api/tenants/{tenantId}/exam-items/{id}/dependencies  params=['path:tenantId*', 'path:id*']
+  BODY: {"expectedVersion*": "integer", "prerequisites*": [{"prerequisiteExamItemId*": "string", "minGapSeconds*": "integer"}]}
+PUT    /api/tenants/{tenantId}/exam-items/{id}/occupation-offsets  params=['path:tenantId*', 'path:id*']
+  BODY: {"expectedVersion*": "integer", "offsets*": [{"resourceKind*": "string", "beforeSeconds*": "integer", "afterSeconds*": "integer"}]}
+PUT    /api/tenants/{tenantId}/exam-items/{id}/resource-policy  params=['path:tenantId*', 'path:id*']
+  BODY: {"expectedVersion*": "integer", "combinations*": [{"id*": "string", "equipmentIds*": "array", "staffResourceIds*": "array", "roomIds*": "array"}], "substitutions*": [{"combinationId*": "string", "resourceKind*": "string", "sourceId*": "string", "targetId*": "string"}]}
+PUT    /api/tenants/{tenantId}/exam-items/{id}/resource-requirements  params=['path:tenantId*', 'path:id*']
+  BODY: {"expectedVersion*": "integer", "roomQuantity*": "integer", "equipment*": [{"capabilityCode*": "string", "quantity*": "integer"}], "staff*": [{"kind*": "string", "quantity*": "integer"}]}
+PUT    /api/tenants/{tenantId}/exam-items/{id}/service-duration  params=['path:tenantId*', 'path:id*']
+  BODY: {"expectedVersion*": "integer", "serviceDurationSeconds*": "integer"}
+POST   /api/tenants/{tenantId}/exam-orders  params=['path:tenantId*']
+  BODY: {"id*": "string", "patientId*": "string", "items*": [{"id*": "string", "examItemId*": "string", "prerequisiteItemIds*": "array"}]}
+POST   /api/tenants/{tenantId}/exam-orders/{orderId}/plans  params=['path:tenantId*', 'path:orderId*', 'header:X-Progress-Id']
+  BODY: {"expectedRevision*": "integer", "windowStart*": "string", "windowEnd*": "string", "topK": "integer", "constraints": {"perItemAllowedWindows": {}, "requiredStaffIds": {}, "requiredEquipmentIds": {}, "preferredStaffIds": {}, "preferredEquipmentIds": {}, "preferredWindows": {}, "latestServiceEnd": "string", "sameDayRequired": "boolean", "allowCrossDay": "boolean"}}
+POST   /api/tenants/{tenantId}/exam-orders/{orderId}/rule-refresh  params=['path:tenantId*', 'path:orderId*']
+  BODY: {"expectedRevision*": "integer", "items*": [{"id*": "string", "examItemId*": "string", "prerequisiteItemIds*": "array"}]}
+POST   /api/tenants/{tenantId}/holds  params=['header:Idempotency-Key*', 'path:tenantId*']
+  BODY: {"planId*": "string", "planDigest*": "string"}
+POST   /api/tenants/{tenantId}/holds/{holdId}/confirm  params=['header:Idempotency-Key*', 'path:tenantId*', 'path:holdId*']
+  BODY: {"expectedHoldVersion*": "integer", "planDigest*": "string"}
+POST   /api/tenants/{tenantId}/patients  params=['path:tenantId*']
+  BODY: {"code*": "string", "name*": "string"}
+PUT    /api/tenants/{tenantId}/patients/me/password  params=['path:tenantId*']
+  BODY: {"currentPassword*": "string", "newPassword*": "string"}
+PATCH  /api/tenants/{tenantId}/patients/{id}  params=['path:tenantId*', 'path:id*']
+  BODY: {"name*": "string", "expectedVersion*": "integer"}
+POST   /api/tenants/{tenantId}/patients/{patientId}/account  params=['path:tenantId*', 'path:patientId*']
+  BODY: {"username*": "string", "password*": "string"}
+POST   /api/tenants/{tenantId}/resource-search  params=['path:tenantId*']
+  BODY: {"orderId*": "string", "expectedRevision*": "integer", "items*": [{"itemId*": "string", "ruleRef*": "string", "ruleDigest*": "string", "equipmentIds": "array", "staffResourceIds": "array"}], "windowStart*": "string", "windowEnd*": "string", "allowedSubstitutions": [{"combinationId*": "string", "resourceKind*": "string", "sourceId*": "string", "targetId*": "string"}]}
+PUT    /api/tenants/{tenantId}/resources/{kind}/{id}/calendar/{date}  params=['path:tenantId*', 'path:kind*', 'path:id*', 'path:date*']
+  BODY: {"expectedVersion*": "integer", "zoneId*": "string", "openWindows*": [{"start*": "string", "end*": "string"}], "breaks*": [{"start*": "string", "end*": "string"}]}
+PUT    /api/tenants/{tenantId}/resources/{kind}/{id}/maintenance  params=['path:tenantId*', 'path:kind*', 'path:id*']
+  BODY: {"expectedVersion*": "integer", "windows*": [{"id*": "string", "start*": "string", "end*": "string", "reason*": "string"}]}
+PUT    /api/tenants/{tenantId}/resources/{kind}/{id}/operating-status  params=['path:tenantId*', 'path:kind*', 'path:id*']
+  BODY: {"expectedVersion*": "integer", "status*": {"enum": ["AVAILABLE", "UNAVAILABLE", "MAINTENANCE", "RECOVERY_PENDING"]}}
+PUT    /api/tenants/{tenantId}/resources/{kind}/{resourceId}/capacity  params=['path:tenantId*', 'path:kind*', 'path:resourceId*']
+  BODY: {"expectedVersion*": "integer", "unitCount*": "integer"}
+PUT    /api/tenants/{tenantId}/resources/{kind}/{resourceId}/daily-quotas/{date}  params=['path:tenantId*', 'path:kind*', 'path:resourceId*', 'path:date*']
+  BODY: {"expectedVersion*": "integer", "zoneId*": "string", "generalCapacity*": "integer", "reservedCapacity*": "integer"}
+POST   /api/tenants/{tenantId}/staff/{staffId}/account  params=['path:tenantId*', 'path:staffId*']
+  BODY: {"username*": "string", "password*": "string"}

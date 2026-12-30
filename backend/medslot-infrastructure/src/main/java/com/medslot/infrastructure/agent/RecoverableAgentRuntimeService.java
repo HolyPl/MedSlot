@@ -3,6 +3,12 @@ package com.medslot.infrastructure.agent;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
+import com.medslot.domain.agent.AgentEventStreamModel;
+import com.medslot.domain.agent.AgentEventStreamModel.*;
+import com.medslot.domain.agent.TimeOfDayPreferenceRanker;
+import com.medslot.domain.agent.TimeOfDayPreferenceRanker.CandidateInput;
+import com.medslot.domain.agent.TimeOfDayPreferenceRanker.RankingResult;
+import com.medslot.domain.agent.TimeOfDayPreferenceRanker.TimeOfDayPreference;
 import com.medslot.domain.agent.AgentRunStateMachine;
 import com.medslot.domain.agent.AgentRunStateMachine.*;
 import com.medslot.domain.agent.ConflictDiagnosticsAndWhatIf.CounterfactualSuggestion;
@@ -48,11 +54,13 @@ public final class RecoverableAgentRuntimeService {
 
     private final JdbcTemplate jdbc;
     private final TransactionTemplate txTemplate;
+    private final TransactionTemplate rrReadOnlyTx;
     private final IdentityService identity;
     private final ReadOnlyNegotiationService negotiation;
     private final TransactionalOutbox outbox;
     private final Path defaultPyExe;
     private final Path defaultAgentDir;
+    private final PatientTimePreferenceService preferenceService;
 
     public RecoverableAgentRuntimeService(
         DataSource dataSource,
@@ -60,7 +68,7 @@ public final class RecoverableAgentRuntimeService {
         ReadOnlyNegotiationService negotiation,
         TransactionalOutbox outbox
     ) {
-        this(dataSource, identity, negotiation, outbox, null, null);
+        this(dataSource, identity, negotiation, outbox, null, null, null);
     }
 
     public RecoverableAgentRuntimeService(
@@ -71,15 +79,32 @@ public final class RecoverableAgentRuntimeService {
         Path pyExe,
         Path agentDir
     ) {
+        this(dataSource, identity, negotiation, outbox, pyExe, agentDir, null);
+    }
+
+    public RecoverableAgentRuntimeService(
+        DataSource dataSource,
+        IdentityService identity,
+        ReadOnlyNegotiationService negotiation,
+        TransactionalOutbox outbox,
+        Path pyExe,
+        Path agentDir,
+        PatientTimePreferenceService preferenceService
+    ) {
         Objects.requireNonNull(dataSource, "dataSource");
         this.jdbc = new JdbcTemplate(dataSource);
-        this.txTemplate = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
+        DataSourceTransactionManager txMgr = new DataSourceTransactionManager(dataSource);
+        this.txTemplate = new TransactionTemplate(txMgr);
+        this.rrReadOnlyTx = new TransactionTemplate(txMgr);
+        this.rrReadOnlyTx.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        this.rrReadOnlyTx.setReadOnly(true);
         this.identity = Objects.requireNonNull(identity, "identity");
         this.negotiation = Objects.requireNonNull(negotiation, "negotiation");
         this.outbox = Objects.requireNonNull(outbox, "outbox");
         Path resolvedAgent = agentDir != null ? agentDir : autoDetectAgentDir();
         this.defaultAgentDir = resolvedAgent;
         this.defaultPyExe = pyExe != null ? pyExe : (resolvedAgent != null ? autoDetectPython(resolvedAgent) : null);
+        this.preferenceService = preferenceService;
     }
 
     public static final class RuntimeExceptionEx extends RuntimeException {
@@ -129,6 +154,7 @@ public final class RecoverableAgentRuntimeService {
     public enum StepFaultPoint {
         AFTER_T1_BEFORE_SOLVE,
         AFTER_SOLVE_BEFORE_T2,
+        INSIDE_T2_AFTER_AUTH_LOCK,
         AFTER_T2_BEFORE_RETURN
     }
 
@@ -145,6 +171,16 @@ public final class RecoverableAgentRuntimeService {
         long resultingSeq,
         long fence,
         boolean reusedLedger
+    ) {}
+
+    public record StartHttpRunResult(
+        SafeRunSnapshot snapshot,
+        boolean replayed
+    ) {}
+
+    public record StreamPageSnapshot(
+        SafeRunSnapshot snapshot,
+        List<SafeEvent> events
     ) {}
 
     private record MinimizedInput(
@@ -197,13 +233,67 @@ public final class RecoverableAgentRuntimeService {
         Actor actor, UUID tenantId, UUID sessionId, UUID orderId, String commandId, String initialUtterance,
         Path pyExe, Path agentDir
     ) {
+        return startRunInternal(actor, tenantId, sessionId, orderId, commandId, initialUtterance, pyExe, agentDir, false).view();
+    }
+
+    private record StartRunInternalResult(RunView view, boolean replayed) {}
+
+    private StartRunInternalResult startRunInternal(
+        Actor actor, UUID tenantId, UUID sessionId, UUID orderId, String commandId, String initialUtterance,
+        Path pyExe, Path agentDir, boolean strictOriginOnReplay
+    ) {
         requireCommandId(commandId);
         validateUtteranceLimits(initialUtterance);
         String uttDigest = sha256("UTT_V2", Objects.toString(initialUtterance, ""));
         String reqDigest = sha256("START_V2", sessionId.toString(), orderId.toString(), uttDigest);
 
-        // Extract & minimize proposal OUTSIDE DB transaction (§10.1) — zero raw PII ever enters DB!
+        // §9.4: Check identity, session ownership, and START idempotency receipt BEFORE invoking Python or
+        // requiring the order to still be searchable — replay NEVER re-invokes Python!
+        StartRunInternalResult fastReplay = txTemplate.execute(status -> {
+            PatientSessionAuth auth = verifyActivePatientSelfAndSessionRefInTx(actor, tenantId);
+            UUID patientId = auth.patientId();
+            var sRows = jdbc.queryForList("""
+                SELECT principal_id, patient_id FROM agent_session WHERE tenant_id = ? AND id = ?
+                """, tenantId, sessionId);
+            if (!sRows.isEmpty()
+                && (!actor.id().equals(sRows.getFirst().get("principal_id"))
+                    || !patientId.equals(sRows.getFirst().get("patient_id")))) {
+                throw new RuntimeExceptionEx(404, "SESSION_NOT_FOUND", "Session not found for authenticated patient");
+            }
+            var existing = jdbc.queryForList("""
+                SELECT r.run_id, r.request_digest, ar.principal_id, ar.patient_id, ar.run_kind, ar.origin_auth_session_ref
+                FROM agent_session_start_receipt r
+                JOIN agent_run ar ON ar.tenant_id = r.tenant_id AND ar.id = r.run_id
+                WHERE r.tenant_id = ? AND r.session_id = ? AND r.command_id = ?
+                """, tenantId, sessionId, commandId);
+            if (existing.isEmpty()) return null;
+            var er = existing.getFirst();
+            if (!actor.id().equals(er.get("principal_id"))
+                || !patientId.equals(er.get("patient_id"))
+                || !"READ_ONLY".equals(er.get("run_kind"))) {
+                throw new RuntimeExceptionEx(404, "RUN_NOT_FOUND", "Run not found for authenticated patient");
+            }
+            if (strictOriginOnReplay) {
+                UUID existingOrigin = (UUID) er.get("origin_auth_session_ref");
+                if (existingOrigin == null || !auth.sessionRef().equals(existingOrigin)) {
+                    throw new RuntimeExceptionEx(403, "ORIGIN_SESSION_MISMATCH",
+                        "Run was created by a different login session");
+                }
+            }
+            String oldDigest = (String) er.get("request_digest");
+            if (!reqDigest.equals(oldDigest)) {
+                throw new RuntimeExceptionEx(409, "COMMAND_PAYLOAD_CONFLICT", "Same START commandId with different payload");
+            }
+            return new StartRunInternalResult(loadRunViewInTx(tenantId, (UUID) er.get("run_id")), true);
+        });
+        if (fastReplay != null) {
+            com.medslot.infrastructure.observation.Observation.correlation(tenantId,fastReplay.view().runId());
+            return fastReplay;
+        }
+
+        // Extract & minimize proposal OUTSIDE DB transaction (§10.1) — only on first (non-replayed) START!
         SessionAliasContext aliasCtx = loadContextForOrderOrThrow(actor, tenantId, orderId);
+        identity.admission().check(tenantId,actor.id(),com.medslot.infrastructure.overload.HighCostAdmission.Operation.AGENT_START,2);
         String orderAlias = findAliasByOrderId(aliasCtx, orderId);
         OrderPublicView ov = aliasCtx.orders().stream()
             .filter(o -> o.orderAlias().equals(orderAlias)).findFirst()
@@ -219,40 +309,61 @@ public final class RecoverableAgentRuntimeService {
             initialUtterance, pyExe, agentDir);
 
         return txTemplate.execute(status -> {
-            UUID patientId = verifyActivePatientSelfInTx(actor, tenantId);
+            PatientSessionAuth auth = verifyActivePatientSelfAndSessionRefInTx(actor, tenantId);
+            UUID patientId = auth.patientId();
+            UUID originSessionRef = auth.sessionRef();
+
+            // Concurrency-safe session creation + FOR UPDATE lock serializes 100-way same-key POST /agent-runs cleanly!
+            jdbc.update("""
+                INSERT INTO agent_session(tenant_id, id, principal_id, patient_id)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT (tenant_id, id) DO NOTHING
+                """, tenantId, sessionId, actor.id(), patientId);
+
+            // D-M08-05 §1: Check session ownership BEFORE receipt lookup so cross-patient probe NEVER leaks 409!
+            var sRows = jdbc.queryForList("""
+                SELECT principal_id, patient_id FROM agent_session
+                WHERE tenant_id = ? AND id = ?
+                FOR UPDATE
+                """, tenantId, sessionId);
+            if (sRows.isEmpty()
+                || !actor.id().equals(sRows.getFirst().get("principal_id"))
+                || !patientId.equals(sRows.getFirst().get("patient_id"))) {
+                throw new RuntimeExceptionEx(404, "SESSION_NOT_FOUND", "Session not found for authenticated patient");
+            }
 
             // Idempotency check on (tenant_id, session_id, command_id)
             var existing = jdbc.queryForList("""
-                SELECT run_id, request_digest FROM agent_session_start_receipt
-                WHERE tenant_id = ? AND session_id = ? AND command_id = ?
+                SELECT r.run_id, r.request_digest, ar.principal_id, ar.patient_id, ar.run_kind, ar.origin_auth_session_ref
+                FROM agent_session_start_receipt r
+                JOIN agent_run ar ON ar.tenant_id = r.tenant_id AND ar.id = r.run_id
+                WHERE r.tenant_id = ? AND r.session_id = ? AND r.command_id = ?
                 """, tenantId, sessionId, commandId);
             if (!existing.isEmpty()) {
-                String oldDigest = (String) existing.getFirst().get("request_digest");
+                var er = existing.getFirst();
+                if (!actor.id().equals(er.get("principal_id"))
+                    || !patientId.equals(er.get("patient_id"))
+                    || !"READ_ONLY".equals(er.get("run_kind"))) {
+                    throw new RuntimeExceptionEx(404, "RUN_NOT_FOUND", "Run not found for authenticated patient");
+                }
+                if (strictOriginOnReplay) {
+                    UUID existingOrigin = (UUID) er.get("origin_auth_session_ref");
+                    if (existingOrigin == null || !originSessionRef.equals(existingOrigin)) {
+                        throw new RuntimeExceptionEx(403, "ORIGIN_SESSION_MISMATCH",
+                            "Run was created by a different login session");
+                    }
+                }
+                String oldDigest = (String) er.get("request_digest");
                 if (!reqDigest.equals(oldDigest)) {
                     throw new RuntimeExceptionEx(409, "COMMAND_PAYLOAD_CONFLICT", "Same START commandId with different payload");
                 }
-                UUID existingRunId = (UUID) existing.getFirst().get("run_id");
-                return loadRunViewInTx(tenantId, existingRunId);
-            }
-
-            // Ensure session exists & belongs to authenticated patient
-            var sRows = jdbc.queryForList("""
-                SELECT principal_id, patient_id FROM agent_session WHERE tenant_id = ? AND id = ?
-                """, tenantId, sessionId);
-            if (sRows.isEmpty()) {
-                jdbc.update("""
-                    INSERT INTO agent_session(tenant_id, id, principal_id, patient_id)
-                    VALUES (?, ?, ?, ?)
-                    """, tenantId, sessionId, actor.id(), patientId);
-            } else {
-                if (!actor.id().equals(sRows.getFirst().get("principal_id"))
-                    || !patientId.equals(sRows.getFirst().get("patient_id"))) {
-                    throw new RuntimeExceptionEx(404, "SESSION_NOT_FOUND", "Session not found for authenticated patient");
-                }
+                UUID existingRunId = (UUID) er.get("run_id");
+                return new StartRunInternalResult(loadRunViewInTx(tenantId, existingRunId), true);
             }
 
             long orderRev = verifyOrderBelongsToPatientInTx(tenantId, orderId, patientId);
             UUID runId = UUID.randomUUID();
+            com.medslot.infrastructure.observation.Observation.correlation(tenantId,runId);
             RunBudget budget = RunBudget.defaults().withFramesAdded(minIn.framesUsed());
             Instant now = dbNow();
             OffsetDateTime nowOdt = OffsetDateTime.ofInstant(now, ZoneOffset.UTC);
@@ -281,9 +392,10 @@ public final class RecoverableAgentRuntimeService {
             jdbc.update("""
                 INSERT INTO agent_run(
                     tenant_id, id, session_id, principal_id, patient_id, order_id, order_revision,
-                    phase, run_version, head_seq, checkpoint_seq, budget, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'RUNNING', 1, 1, 1, ?::jsonb, ?)
-                """, tenantId, runId, sessionId, actor.id(), patientId, orderId, orderRev, toCanonicalJson(budget), nowOdt);
+                    phase, run_version, head_seq, checkpoint_seq, budget, origin_auth_session_ref, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'RUNNING', 1, 1, 1, ?::jsonb, ?, ?)
+                """, tenantId, runId, sessionId, actor.id(), patientId, orderId, orderRev,
+                toCanonicalJson(budget), originSessionRef, nowOdt);
 
             jdbc.update("""
                 INSERT INTO agent_session_start_receipt(tenant_id, session_id, command_id, request_digest, run_id)
@@ -311,7 +423,7 @@ public final class RecoverableAgentRuntimeService {
                 agentRunReadyEventId(tenantId, runId, 1L),
                 agentRunReadyEnvelope(tenantId, runId, 1L, now));
 
-            return loadRunViewInTx(tenantId, runId);
+            return new StartRunInternalResult(loadRunViewInTx(tenantId, runId), false);
         });
     }
 
@@ -330,19 +442,44 @@ public final class RecoverableAgentRuntimeService {
         String uttDigest = sha256("UTT_V2", Objects.toString(utterance, ""));
         String reqDigest = sha256("TURN_V2", Long.toString(expectedRunVersion), uttDigest);
 
-        // Pre-load current checkpoint IR outside DB write lock for input minimization (§10.1)
-        PreTurnSnapshot pre = txTemplate.execute(status -> {
+        // §9.4: Check command idempotency BEFORE invoking Python; also reject active pending_decision or expired wait!
+        record PreTurnOrReplay(RunView replayedView, PreTurnSnapshot pre) {}
+        PreTurnOrReplay preOrReplay = txTemplate.execute(status -> {
             UUID patientId = verifyActivePatientSelfInTx(actor, tenantId);
-            var rRows = jdbc.queryForList("SELECT * FROM agent_run WHERE tenant_id = ? AND id = ?", tenantId, runId);
+            var rRows = jdbc.queryForList("SELECT * FROM agent_run WHERE tenant_id = ? AND id = ? AND run_kind = 'READ_ONLY'", tenantId, runId);
             if (rRows.isEmpty() || !actor.id().equals(rRows.getFirst().get("principal_id"))
                 || !patientId.equals(rRows.getFirst().get("patient_id"))) {
                 throw new RuntimeExceptionEx(404, "RUN_NOT_FOUND", "Run not found for authenticated patient");
             }
+            var dup = findCommandEventInTx(tenantId, runId, commandId);
+            if (dup != null) {
+                if (!reqDigest.equals(dup.get("request_digest"))) {
+                    throw new RuntimeExceptionEx(409, "COMMAND_PAYLOAD_CONFLICT", "Same TURN commandId with different payload");
+                }
+                return new PreTurnOrReplay(loadRunViewInTx(tenantId, runId), null);
+            }
             var r = rRows.getFirst();
+            Phase curPhase = Phase.valueOf((String) r.get("phase"));
+            if (curPhase != Phase.WAITING_USER) {
+                throw new RuntimeExceptionEx(409, "INVALID_PHASE_FOR_TURN", "TURN requires WAITING_USER, got " + curPhase);
+            }
+            if (r.get("pending_decision") != null) {
+                throw new RuntimeExceptionEx(409, "PENDING_DECISION_ACTIVE",
+                    "Pending structured decision must be accepted or rejected via /decisions");
+            }
+            Instant waitExp = ts(r.get("waiting_expires_at"));
+            if (waitExp != null && !dbNow().isBefore(waitExp)) {
+                throw new RuntimeExceptionEx(409, "WAITING_DECISION_EXPIRED", "Waiting window has expired");
+            }
             long headSeq = ((Number) r.get("head_seq")).longValue();
             VerifiedCheckpointV2 ckpt = loadAndVerifyCheckpointChainInTx(tenantId, runId, headSeq, r);
-            return new PreTurnSnapshot((UUID) r.get("order_id"), ckpt.constraintSet(), ckpt.turnNumber() + 1);
+            return new PreTurnOrReplay(null, new PreTurnSnapshot((UUID) r.get("order_id"), ckpt.constraintSet(), ckpt.turnNumber() + 1));
         });
+        if (preOrReplay.replayedView() != null) {
+            return preOrReplay.replayedView();
+        }
+        PreTurnSnapshot pre = preOrReplay.pre();
+        identity.admission().check(tenantId,actor.id(),com.medslot.infrastructure.overload.HighCostAdmission.Operation.AGENT_TURN,2);
 
         SessionAliasContext aliasCtx = loadContextForOrderOrThrow(actor, tenantId, pre.orderId());
         String orderAlias = findAliasByOrderId(aliasCtx, pre.orderId());
@@ -370,6 +507,14 @@ public final class RecoverableAgentRuntimeService {
             Phase curPhase = Phase.valueOf((String) job.run().get("phase"));
             if (curPhase != Phase.WAITING_USER) {
                 throw new RuntimeExceptionEx(409, "INVALID_PHASE_FOR_TURN", "TURN requires WAITING_USER, got " + curPhase);
+            }
+            if (job.run().get("pending_decision") != null) {
+                throw new RuntimeExceptionEx(409, "PENDING_DECISION_ACTIVE",
+                    "Pending structured decision must be accepted or rejected via /decisions");
+            }
+            Instant waitExpLock = ts(job.run().get("waiting_expires_at"));
+            if (waitExpLock != null && !dbNow().isBefore(waitExpLock)) {
+                throw new RuntimeExceptionEx(409, "WAITING_DECISION_EXPIRED", "Waiting window has expired");
             }
             long curSeq = ((Number) job.run().get("head_seq")).longValue();
             VerifiedCheckpointV2 prevCkpt = loadAndVerifyCheckpointChainInTx(tenantId, runId, curSeq, job.run());
@@ -718,6 +863,12 @@ public final class RecoverableAgentRuntimeService {
             String rfStr = (String) job.run().get("resume_from_phase");
             Phase targetPhase = rfStr == null ? Phase.RUNNING : Phase.valueOf(rfStr);
             if (targetPhase == Phase.WAITING_TOOL) targetPhase = Phase.RUNNING;
+            Instant nowCheck = dbNow();
+            Instant waitExpResume = ts(job.run().get("waiting_expires_at"));
+            if (targetPhase == Phase.WAITING_USER && waitExpResume != null && !nowCheck.isBefore(waitExpResume)) {
+                throw new RuntimeExceptionEx(409, "WAITING_DECISION_EXPIRED",
+                    "Cannot resume an expired WAITING_USER decision");
+            }
 
             long curSeq = ((Number) job.run().get("head_seq")).longValue();
             long nextSeq = curSeq + 1;
@@ -863,7 +1014,8 @@ public final class RecoverableAgentRuntimeService {
         return txTemplate.execute(status -> {
             UUID patientId = verifyActivePatientSelfInTx(actor, tenantId);
             var rows = jdbc.queryForList("""
-                SELECT principal_id, patient_id FROM agent_run WHERE tenant_id = ? AND id = ?
+                SELECT principal_id, patient_id FROM agent_run
+                WHERE tenant_id = ? AND id = ? AND run_kind = 'READ_ONLY'
                 """, tenantId, runId);
             if (rows.isEmpty() || !actor.id().equals(rows.getFirst().get("principal_id"))
                 || !patientId.equals(rows.getFirst().get("patient_id"))) {
@@ -877,7 +1029,7 @@ public final class RecoverableAgentRuntimeService {
     public ConstraintSet getVerifiedConstraintSet(Actor actor, UUID tenantId, UUID runId) {
         return txTemplate.execute(status -> {
             UUID patientId = verifyActivePatientSelfInTx(actor, tenantId);
-            var rows = jdbc.queryForList("SELECT * FROM agent_run WHERE tenant_id = ? AND id = ?", tenantId, runId);
+            var rows = jdbc.queryForList("SELECT * FROM agent_run WHERE tenant_id = ? AND id = ? AND run_kind = 'READ_ONLY'", tenantId, runId);
             if (rows.isEmpty() || !actor.id().equals(rows.getFirst().get("principal_id"))
                 || !patientId.equals(rows.getFirst().get("patient_id"))) {
                 throw new RuntimeExceptionEx(404, "RUN_NOT_FOUND", "Run not found");
@@ -893,15 +1045,41 @@ public final class RecoverableAgentRuntimeService {
     // =========================================================================
 
     public List<ClaimedJob> claimBatch(String workerId, int maxBatch, Duration leaseDuration) {
+        return claimBatchInternal(workerId, maxBatch, leaseDuration, false, null);
+    }
+
+    /**
+     * D-M08-05 r2 §9.2: Online worker claim strictly requires {@code run_kind = 'READ_ONLY'}
+     * AND {@code origin_auth_session_ref IS NOT NULL} so legacy/isolated null-binding runs are never claimed.
+     */
+    public List<ClaimedJob> claimBatchOnline(String workerId, int maxBatch, Duration leaseDuration) {
+        return claimBatchInternal(workerId, maxBatch, leaseDuration, true, null);
+    }
+
+    public List<ClaimedJob> claimBatchOnline(String workerId,int maxBatch,Duration leaseDuration,Map<UUID,Integer> active) {
+        return claimBatchInternal(workerId,maxBatch,leaseDuration,true,Map.copyOf(active));
+    }
+    private List<ClaimedJob> claimBatchInternal(String workerId, int maxBatch, Duration leaseDuration, boolean requireOriginSession,Map<UUID,Integer> active) {
         int bounded = Math.max(1, Math.min(maxBatch, 16));
         Duration effLease = leaseDuration == null ? DEFAULT_LEASE : leaseDuration;
+        String originCond = requireOriginSession ? " AND r.origin_auth_session_ref IS NOT NULL " : "";
+        String originExistsCond = requireOriginSession ? " AND ar.origin_auth_session_ref IS NOT NULL " : "";
+        String tenantSlots="";
+        if(active!=null){
+            String count="CASE j.tenant_id";
+            for(var e:active.entrySet())count+=" WHEN '"+e.getKey()+"'::uuid THEN "+Math.min(2,Math.max(0,e.getValue()));
+            count=active.isEmpty()?"0":count+" ELSE 0 END";
+            tenantSlots=" AND j.run_id IN (SELECT z.run_id FROM (SELECT j.run_id,j.tenant_id,row_number() OVER (PARTITION BY j.tenant_id ORDER BY j.priority,j.due_at,j.run_id) rn,"+count+" used FROM agent_run_job j JOIN agent_run ar ON ar.tenant_id=j.tenant_id AND ar.id=j.run_id WHERE ar.run_kind='READ_ONLY' AND ar.origin_auth_session_ref IS NOT NULL AND ((j.state='READY' AND j.due_at<=clock_timestamp()) OR (j.state='LEASED' AND j.lease_until<=clock_timestamp()))) z WHERE z.tenant_id=j.tenant_id AND z.rn<=2-z.used) ";
+        }
+        final String slotsCondition=tenantSlots;
         return txTemplate.execute(status -> {
-            // D-M08-03 r2 §11: Strictly isolate READ_ONLY worker claims via JOIN agent_run + FOR UPDATE OF j SKIP LOCKED!
+            // D-M08-03 r2 §11 + D-M08-05 r2 §9.2: Strictly isolate READ_ONLY worker claims via JOIN agent_run + FOR UPDATE OF j SKIP LOCKED!
             List<Map<String, Object>> locked = jdbc.queryForList("""
-                SELECT j.tenant_id, j.run_id
+                SELECT j.tenant_id, j.run_id,j.state AS previous_state
                 FROM agent_run_job j
                 JOIN agent_run r ON (r.tenant_id, r.id) = (j.tenant_id, j.run_id)
                 WHERE r.run_kind = 'READ_ONLY'
+                """ + originCond + slotsCondition + """
                   AND (
                       (j.state = 'READY' AND j.due_at <= clock_timestamp())
                       OR (j.state = 'LEASED' AND j.lease_until <= clock_timestamp())
@@ -929,10 +1107,12 @@ public final class RecoverableAgentRuntimeService {
                           SELECT 1 FROM agent_run ar
                           WHERE ar.tenant_id = agent_run_job.tenant_id AND ar.id = agent_run_job.run_id
                             AND ar.run_kind = 'READ_ONLY'
+                    """ + originExistsCond + """
                       )
                     RETURNING fence, attempt
                     """, workerId, leaseUntilOdt, nowOdt, tid, rid, nowOdt, nowOdt);
                 if (!updated.isEmpty()) {
+                    if("LEASED".equals(r.get("previous_state")))identity.observation().leaseTakeovers.increment();
                     out.add(new ClaimedJob(tid, rid, workerId,
                         ((Number) updated.getFirst().get("fence")).longValue(),
                         ((Number) updated.getFirst().get("attempt")).intValue(),
@@ -965,10 +1145,21 @@ public final class RecoverableAgentRuntimeService {
      * Eliminates any deadlock risk against concurrent DECIDE / CANCEL / PAUSE.
      */
     public int sweepExpiredWaitingRuns() {
+        return sweepExpiredWaitingRunsInternal(false);
+    }
+
+    /** D-M08-05 r2 §9.2: Online sweep strictly targets READ_ONLY runs with non-null origin_auth_session_ref. */
+    public int sweepExpiredWaitingRunsOnline() {
+        return sweepExpiredWaitingRunsInternal(true);
+    }
+
+    private int sweepExpiredWaitingRunsInternal(boolean onlineOnly) {
+        String filter = onlineOnly ? " AND run_kind = 'READ_ONLY' AND origin_auth_session_ref IS NOT NULL " : " AND run_kind = 'READ_ONLY' ";
         List<Map<String, Object>> candidates = jdbc.queryForList("""
             SELECT tenant_id, id
             FROM agent_run
             WHERE phase = 'WAITING_USER' AND waiting_expires_at IS NOT NULL AND waiting_expires_at <= clock_timestamp()
+            """ + filter + """
             LIMIT 16
             """);
         int cnt = 0;
@@ -1135,32 +1326,46 @@ public final class RecoverableAgentRuntimeService {
         Instant envStart, Instant envEnd, RoutingMode routingMode, CpSatDelegate cpSat,
         Duration waitingTtl, StepFaultHook faultHook
     ) {
+        return executeClaimedJobInternal(job, patientActor, null, pyExe, agentDir,
+            envStart, envEnd, routingMode, cpSat, waitingTtl, faultHook);
+    }
+
+    private StepOutcome executeClaimedJobInternal(
+        ClaimedJob job, Actor patientActor, IdentityService.LeasedReadOnlyRef leasedRef,
+        Path pyExe, Path agentDir,
+        Instant envStart, Instant envEnd, RoutingMode routingMode, CpSatDelegate cpSat,
+        Duration waitingTtl, StepFaultHook faultHook
+    ) {
         StepFaultHook hook = faultHook == null ? StepFaultHook.NOOP : faultHook;
         Duration effWaitTtl = waitingTtl == null ? DEFAULT_WAITING_TTL : waitingTtl;
         long stepStartNanos = System.nanoTime();
 
         // Read orderId & orderRevision first so authorized single-order lookup supports 21st+ order (§1.2)
         var metaRows = jdbc.queryForList("""
-            SELECT order_id, order_revision FROM agent_run WHERE tenant_id = ? AND id = ?
+            SELECT order_id, order_revision, principal_id FROM agent_run WHERE tenant_id = ? AND id = ?
             """, job.tenantId(), job.runId());
         if (metaRows.isEmpty()) {
             return new StepOutcome(false, "RUN_NOT_FOUND", Phase.UNKNOWN, 0L, job.fence(), false);
         }
         UUID orderIdMeta = (UUID) metaRows.getFirst().get("order_id");
         long orderRevMeta = ((Number) metaRows.getFirst().get("order_revision")).longValue();
+        UUID runPrincipalId = (UUID) metaRows.getFirst().get("principal_id");
 
-        // Pre-verify live authority & load immutable context outside write lock
+        // Pre-verify live authority & load immutable context outside write lock (ZERO token_hash when leasedRef != null!)
         SessionAliasContext aliasCtx;
         try {
-            aliasCtx = negotiation.loadPatientReadOnlyContextForOrder(patientActor, job.tenantId(), orderIdMeta);
+            aliasCtx = leasedRef != null
+                ? negotiation.loadLeasedReadOnlyContext(leasedRef)
+                : negotiation.loadPatientReadOnlyContextForOrder(patientActor, job.tenantId(), orderIdMeta);
         } catch (NegotiationException ne) {
             finalizePermanentFailureInTx(job, Phase.FAILED, "AUTHORITY_REVOKED:" + ne.code());
             return new StepOutcome(false, "AUTHORITY_REVOKED:" + ne.code(), Phase.FAILED, 0L, job.fence(), false);
         }
         String liveFactsDigest;
         try {
-            liveFactsDigest = negotiation.readCurrentFactsDigest(
-                patientActor, job.tenantId(), orderIdMeta, orderRevMeta, envStart, envEnd);
+            liveFactsDigest = leasedRef != null
+                ? negotiation.readCurrentFactsDigest(leasedRef, orderRevMeta, envStart, envEnd)
+                : negotiation.readCurrentFactsDigest(patientActor, job.tenantId(), orderIdMeta, orderRevMeta, envStart, envEnd);
         } catch (NegotiationException ne) {
             finalizePermanentFailureInTx(job, Phase.UNKNOWN, "FACTS_READ_FAILED:" + ne.code());
             return new StepOutcome(false, "FACTS_READ_FAILED:" + ne.code(), Phase.UNKNOWN, 0L, job.fence(), false);
@@ -1176,8 +1381,15 @@ public final class RecoverableAgentRuntimeService {
 
         T1State t1 = txTemplate.execute(status -> {
             UUID patientId;
+            UUID principalIdForCheck;
             try {
-                patientId = verifyActivePatientSelfInTx(patientActor, job.tenantId());
+                if (leasedRef != null) {
+                    patientId = verifyLeasedOriginSessionActiveInTx(job.tenantId(), job.runId());
+                    principalIdForCheck = runPrincipalId;
+                } else {
+                    patientId = verifyActivePatientSelfInTx(patientActor, job.tenantId());
+                    principalIdForCheck = patientActor.id();
+                }
             } catch (RuntimeExceptionEx re) {
                 return new T1State(false, re.code(), null, 0, null, 0, 0, null, null, null, null, null, null, false, null, false, false);
             }
@@ -1200,7 +1412,7 @@ public final class RecoverableAgentRuntimeService {
             var rRow = jdbc.queryForMap(
                 "SELECT * FROM agent_run WHERE tenant_id = ? AND id = ? FOR UPDATE",
                 job.tenantId(), job.runId());
-            if (!patientActor.id().equals(rRow.get("principal_id")) || !patientId.equals(rRow.get("patient_id"))) {
+            if (!principalIdForCheck.equals(rRow.get("principal_id")) || !patientId.equals(rRow.get("patient_id"))) {
                 return new T1State(false, "OWNER_MISMATCH", null, 0, null, 0, 0, null, null, null, null, null, null, false, null, false, false);
             }
             Phase curPhase = Phase.valueOf((String) rRow.get("phase"));
@@ -1236,7 +1448,7 @@ public final class RecoverableAgentRuntimeService {
             ConstraintSet effectiveSet = ckpt.constraintSet();
             boolean clarifyOnly = !ckpt.pendingClarifications().isEmpty() || !ckpt.pendingUnsupported().isEmpty();
             if (!clarifyOnly && !ckpt.pendingOps().isEmpty()) {
-                String actorKey = job.tenantId() + ":" + patientActor.id();
+                String actorKey = job.tenantId() + ":" + principalIdForCheck;
                 SourceRef minRef = new SourceRef("turn-" + ckpt.turnNumber(), 0, 0, null);
                 PatchRequest prq = new PatchRequest("p-t" + ckpt.turnNumber() + "-s" + ckpt.logicalStep(),
                     effectiveSet.version(), effectiveSet.canonicalDigest(), ckpt.pendingOps(), minRef, null);
@@ -1406,7 +1618,8 @@ public final class RecoverableAgentRuntimeService {
         if (!t1.ok()) {
             if ("CHECKPOINT_CORRUPTED".equals(t1.errorCode()) || "LEGACY_CHECKPOINT_V1_UNSUPPORTED".equals(t1.errorCode())
                 || "BUDGET_EXCEEDED".equals(t1.errorCode()) || "TOOL_OPERATION_KEY_INPUT_CONFLICT".equals(t1.errorCode())
-                || "TOOL_LEDGER_CORRUPTED".equals(t1.errorCode())) {
+                || "TOOL_LEDGER_CORRUPTED".equals(t1.errorCode())
+                || "ORIGIN_SESSION_INACTIVE".equals(t1.errorCode()) || "PATIENT_AUTH_INVALID".equals(t1.errorCode())) {
                 finalizePermanentFailureInTx(job,
                     "BUDGET_EXCEEDED".equals(t1.errorCode()) ? Phase.BUDGET_EXCEEDED : Phase.FAILED, t1.errorCode());
             }
@@ -1429,6 +1642,7 @@ public final class RecoverableAgentRuntimeService {
         String resultEvalStatus;
         String resultFactsDigest;
         String resultEngine;
+        String resultProofScope = "NONE";
         int extraSolves = 0;
         int extraWhatIf = 0;
         boolean usedCpSat = false;
@@ -1441,6 +1655,7 @@ public final class RecoverableAgentRuntimeService {
             resultEvalStatus = cached.path("evalStatus").asText("UNKNOWN");
             resultFactsDigest = cached.path("factsDigest").asText(t1.contextDigest());
             resultEngine = cached.path("engine").asText("CACHED");
+            resultProofScope = cached.path("proofScope").asText("NONE");
             if (cached.path("witnesses").isArray()) {
                 for (JsonNode w : cached.path("witnesses")) {
                     @SuppressWarnings("unchecked")
@@ -1478,25 +1693,50 @@ public final class RecoverableAgentRuntimeService {
                 return true;
             }));
 
-            ReadOnlyEvalResponse evalResp = negotiation.evaluateAndDiagnose(
-                patientActor, job.tenantId(), aliasCtx, t1.orderAlias(), t1.effectiveSet(),
-                envStart, envEnd, routingMode, cpSat, negBudget, preGate);
+            ReadOnlyEvalResponse evalResp = leasedRef != null
+                ? negotiation.evaluateAndDiagnose(
+                    leasedRef, aliasCtx, t1.orderAlias(), t1.effectiveSet(),
+                    envStart, envEnd, routingMode, cpSat, negBudget, preGate)
+                : negotiation.evaluateAndDiagnose(
+                    patientActor, job.tenantId(), aliasCtx, t1.orderAlias(), t1.effectiveSet(),
+                    envStart, envEnd, routingMode, cpSat, negBudget, preGate);
 
             resultEvalStatus = evalResp.status().name();
             resultFactsDigest = evalResp.factsDigest();
             resultEngine = evalResp.engine();
+            resultProofScope = evalResp.proofScope() == null ? "NONE" : evalResp.proofScope().name();
             usedCpSat = "CPSAT".equalsIgnoreCase(resultEngine);
             if (evalResp.diagnosis() != null) {
                 extraSolves = Math.max(0, evalResp.diagnosis().solvesUsed() - 1);
                 extraWhatIf = Math.max(0, evalResp.diagnosis().whatIfUsed());
             }
+            OrderPublicView ordViewForDisp = aliasCtx.orders().stream()
+                .filter(o -> o.orderAlias().equals(t1.orderAlias())).findFirst().orElse(null);
+            String ordZoneId = ordViewForDisp != null ? ordViewForDisp.zoneId() : "Asia/Shanghai";
+            ZoneId ordZone = ZoneId.of(ordZoneId);
+            Map<String, String> itemNameByAlias = new LinkedHashMap<>();
+            if (ordViewForDisp != null) {
+                for (ItemPublicView iv : ordViewForDisp.items()) itemNameByAlias.put(iv.itemAlias(), iv.displayName());
+            }
+            Map<String, String> eqDispMap = ordViewForDisp != null ? ordViewForDisp.equipmentDisplayByAlias() : Map.of();
+            Map<String, String> stDispMap = ordViewForDisp != null ? ordViewForDisp.staffDisplayByAlias() : Map.of();
+            String branchUsed = evalResp.primaryEval() != null ? evalResp.primaryEval().branchId() : "primary";
+            int rankCounter = 1;
             for (CandidatePublicView cv : evalResp.candidates()) {
                 Map<String, Object> wm = new TreeMap<>();
+                wm.put("rank", rankCounter++);
                 wm.put("candidateAlias", cv.candidateAlias());
                 wm.put("domainId", cv.domainId());
                 wm.put("snapshotDigest", cv.snapshotDigest());
                 wm.put("objectiveScore", cv.objectiveScore());
+                wm.put("engine", resultEngine);
+                wm.put("branchId", branchUsed);
+                wm.put("zoneId", ordZoneId);
+                wm.put("evaluatedAt", nowOutside.toString());
+                wm.put("factsDigest", resultFactsDigest);
+                wm.put("softPreferenceHits", cv.softPreferenceHits() == null ? Map.of() : new TreeMap<>(cv.softPreferenceHits()));
                 Map<String, Object> slotsMap = new TreeMap<>();
+                List<Map<String, Object>> itemViews = new ArrayList<>();
                 for (var se : cv.slotsByItemAlias().entrySet()) {
                     Map<String, Object> sm = new TreeMap<>();
                     sm.put("start", se.getValue().serviceStart().toString());
@@ -1504,8 +1744,25 @@ public final class RecoverableAgentRuntimeService {
                     sm.put("equipment", new ArrayList<>(se.getValue().equipmentAliases()));
                     sm.put("staff", new ArrayList<>(se.getValue().staffAliases()));
                     slotsMap.put(se.getKey(), sm);
+
+                    Map<String, Object> ivm = new TreeMap<>();
+                    ivm.put("itemAlias", se.getKey());
+                    ivm.put("itemName", itemNameByAlias.getOrDefault(se.getKey(), se.getKey()));
+                    ivm.put("serviceStart", se.getValue().serviceStart().atZone(ordZone).toOffsetDateTime().toString());
+                    ivm.put("serviceEnd", se.getValue().serviceEnd().atZone(ordZone).toOffsetDateTime().toString());
+                    List<String> eqNames = new ArrayList<>();
+                    for (String ea : se.getValue().equipmentAliases()) eqNames.add(eqDispMap.getOrDefault(ea, ea));
+                    List<String> stNames = new ArrayList<>();
+                    for (String sa : se.getValue().staffAliases()) stNames.add(stDispMap.getOrDefault(sa, sa));
+                    ivm.put("equipmentNames", eqNames);
+                    ivm.put("roomNames", new ArrayList<>(cv.roomNamesByItemAlias().getOrDefault(se.getKey(), List.of())));
+                    ivm.put("staffNames", stNames);
+                    ivm.put("substitutionNote", cv.substitutionNotesByItemAlias().getOrDefault(se.getKey(), ""));
+                    itemViews.add(ivm);
                 }
                 wm.put("slots", slotsMap);
+                wm.put("items", itemViews);
+                wm.put("summary", "试算方案 #" + (rankCounter - 1) + "（" + resultEngine + "，" + itemViews.size() + "项，仅试算未占用号源）");
                 witnessViews.add(wm);
             }
 
@@ -1554,6 +1811,7 @@ public final class RecoverableAgentRuntimeService {
         final String fEvalStatus = resultEvalStatus;
         final String fFactsDigest = resultFactsDigest;
         final String fEngine = resultEngine;
+        final String fProofScope = resultProofScope;
         final List<Map<String, Object>> fWitnesses = List.copyOf(witnessViews);
         final int fExtraSolves = extraSolves;
         final int fExtraWhatIf = extraWhatIf;
@@ -1562,7 +1820,12 @@ public final class RecoverableAgentRuntimeService {
 
         StepOutcome t2 = txTemplate.execute(status -> {
             try {
-                verifyActivePatientSelfInTx(patientActor, job.tenantId());
+                if (leasedRef != null) {
+                    verifyLeasedOriginSessionActiveInTx(job.tenantId(), job.runId());
+                } else {
+                    verifyActivePatientSelfInTx(patientActor, job.tenantId());
+                }
+                hook.onStage(StepFaultPoint.INSIDE_T2_AFTER_AUTH_LOCK);
             } catch (RuntimeExceptionEx re) {
                 status.setRollbackOnly();
                 return new StepOutcome(false, "AUTHORITY_REVOKED_AT_T2:" + re.code(), Phase.FAILED, 0L, job.fence(), false);
@@ -1625,6 +1888,8 @@ public final class RecoverableAgentRuntimeService {
             Map<String, Object> toolResultPayload = new TreeMap<>();
             toolResultPayload.put("evalStatus", fEvalStatus);
             toolResultPayload.put("engine", fEngine);
+            toolResultPayload.put("proofScope", fProofScope);
+            toolResultPayload.put("factsVersion", "FACTS_V3");
             toolResultPayload.put("factsDigest", fFactsDigest);
             toolResultPayload.put("irDigest", t1.effectiveSet().canonicalDigest());
             toolResultPayload.put("irVersion", t1.effectiveSet().version());
@@ -1660,7 +1925,7 @@ public final class RecoverableAgentRuntimeService {
                 t1.ckpt().turnNumber(), t1.ckpt().logicalStep() + 1,
                 List.of(), List.of(), List.of(),
                 finalPending, t1.ckpt().rejectedDecisionDigests(), fWitnesses, "res-" + t1.actionId());
-            if (nextPhase == Phase.TRIAL_READY) {
+            if (nextPhase == Phase.TRIAL_READY || nextPhase == Phase.PROVEN_INFEASIBLE) {
                 ckptState.put("primaryOperationKey", t1.operationKey());
                 ckptState.put("primaryResultDigest", resDigest);
                 ckptState.put("queryWindowStart", envStart.toString());
@@ -1707,9 +1972,14 @@ public final class RecoverableAgentRuntimeService {
                 status.setRollbackOnly();
                 return new StepOutcome(false, "FENCE_LOST_AT_T2", curPhase, curSeq, job.fence(), false);
             }
+            com.medslot.infrastructure.observation.Observation.committed(com.medslot.infrastructure.observation.Observation.Operation.TOOL,"UNKNOWN".equals(fEvalStatus)?com.medslot.infrastructure.observation.Observation.Outcome.UNKNOWN:t1.alreadyVerified()?com.medslot.infrastructure.observation.Observation.Outcome.REPLAY:com.medslot.infrastructure.observation.Observation.Outcome.COMMITTED);
+            com.medslot.infrastructure.observation.Observation.committed(com.medslot.infrastructure.observation.Observation.Operation.AGENT,com.medslot.infrastructure.observation.Observation.Outcome.COMMITTED);
             return new StepOutcome(true, "COMMITTED", nextPhase, nextSeq, job.fence(), t1.alreadyVerified());
         });
 
+        if (!t2.committed() && t2.code() != null && t2.code().startsWith("AUTHORITY_REVOKED_AT_T2")) {
+            finalizePermanentFailureInTx(job, Phase.FAILED, t2.code());
+        }
         if (t2.committed()) {
             hook.onStage(StepFaultPoint.AFTER_T2_BEFORE_RETURN);
         }
@@ -1805,18 +2075,116 @@ public final class RecoverableAgentRuntimeService {
                 FOR UPDATE
                 """, job.tenantId(), job.runId(), job.owner(), job.fence());
             if (jRows.isEmpty()) return null;
+            var rRows = jdbc.queryForList("""
+                SELECT * FROM agent_run WHERE tenant_id = ? AND id = ? FOR UPDATE
+                """, job.tenantId(), job.runId());
+            if (rRows.isEmpty()) return null;
+            var r = rRows.getFirst();
+            Phase curPhase = Phase.valueOf((String) r.get("phase"));
+            if (curPhase.isTerminal()) return null;
+
+            long curSeq = ((Number) r.get("head_seq")).longValue();
+            long curVer = ((Number) r.get("run_version")).longValue();
+            long nextSeq = curSeq + 1L;
+            long nextVer = curVer + 1L;
             Instant now = dbNow();
             OffsetDateTime nowOdt = OffsetDateTime.ofInstant(now, ZoneOffset.UTC);
-            jdbc.update("""
-                UPDATE agent_run SET phase = ?, outcome_code = ?, updated_at = ?
-                WHERE tenant_id = ? AND id = ? AND phase NOT IN ('TRIAL_READY','PROVEN_INFEASIBLE','UNKNOWN','STOP_NO_PROGRESS','BUDGET_EXCEEDED','CANCELLED','FAILED')
-                """, terminalPhase.name(), errorCode, nowOdt, job.tenantId(), job.runId());
+
+            // If previous checkpoint exists and is intact, chain CKPT_V2 so SSE clients holding old H observe the terminal failure!
+            var prevCkRows = jdbc.queryForList("""
+                SELECT state_digest, state::text AS state_json FROM agent_checkpoint WHERE tenant_id = ? AND run_id = ? AND seq = ?
+                """, job.tenantId(), job.runId(), curSeq);
+            String prevDigest = prevCkRows.isEmpty() ? null : (String) prevCkRows.getFirst().get("state_digest");
+            String prevStateJson = prevCkRows.isEmpty() ? null : (String) prevCkRows.getFirst().get("state_json");
+
+            Map<String, Object> evtPayload = new TreeMap<>();
+            evtPayload.put("terminalPhase", terminalPhase.name());
+            evtPayload.put("errorCode", Objects.toString(errorCode, "FAILED"));
+            String evtJson = toCanonicalJson(evtPayload);
+            String evtDigest = computeEventDigest("STEP_COMMIT", null, null, evtJson);
+
+            if (prevDigest != null) {
+                Map<String, Object> ckptState = new TreeMap<>();
+                if (prevStateJson != null && !prevStateJson.isBlank()) {
+                    try {
+                        Map<String, Object> prevMap = parseMap(prevStateJson);
+                        for (String carryKey : List.of("schemaVersion", "constraintSet", "boundObjects",
+                            "factsDigest", "lastAttemptSig", "turnNumber", "logicalStep",
+                            "pendingOps", "pendingClarifications", "pendingUnsupported",
+                            "rejectedDecisionDigests", "witnesses", "lastToolRef")) {
+                            if (prevMap.containsKey(carryKey)) {
+                                ckptState.put(carryKey, prevMap.get(carryKey));
+                            }
+                        }
+                    } catch (Exception ignored) { /* keep minimal terminal state if prior state malformed */ }
+                }
+                ckptState.put("phase", terminalPhase.name());
+                ckptState.put("outcomeCode", Objects.toString(errorCode, "FAILED"));
+                ckptState.put("budget", encodeBudgetMap(parseBudget(r.get("budget"))));
+                String stateJson = toCanonicalJson(ckptState);
+                TrustedContextKey key = contextKeyFromRun(job.tenantId(), r);
+                String nextDigest = AgentRunStateMachine.computeCheckpointDigestV2(
+                    key, nextSeq, prevDigest, evtDigest, stateJson);
+
+                jdbc.update("""
+                    UPDATE agent_run
+                    SET phase = ?, run_version = ?, head_seq = ?, checkpoint_seq = ?,
+                        pending_decision = NULL, waiting_expires_at = NULL, outcome_code = ?, updated_at = ?
+                    WHERE tenant_id = ? AND id = ? AND run_version = ?
+                    """, terminalPhase.name(), nextVer, nextSeq, nextSeq, errorCode, nowOdt,
+                    job.tenantId(), job.runId(), curVer);
+                jdbc.update("""
+                    INSERT INTO agent_run_event(tenant_id, run_id, seq, kind, redacted_payload, outcome_ref)
+                    VALUES (?, ?, ?, 'STEP_COMMIT', ?::jsonb, ?)
+                    """, job.tenantId(), job.runId(), nextSeq, evtJson, terminalPhase.name());
+                jdbc.update("""
+                    INSERT INTO agent_checkpoint(tenant_id, run_id, seq, schema_version, previous_digest, state_digest, state)
+                    VALUES (?, ?, ?, ?, ?, ?, ?::jsonb)
+                    """, job.tenantId(), job.runId(), nextSeq, AgentRunStateMachine.CHECKPOINT_SCHEMA_VERSION_V2,
+                    prevDigest, nextDigest, stateJson);
+            } else {
+                // Corrupt/missing previous checkpoint: isolate job to DEAD without fabricating a fake chain (§9.3)
+                jdbc.update("""
+                    UPDATE agent_run SET phase = ?, outcome_code = ?, updated_at = ?
+                    WHERE tenant_id = ? AND id = ?
+                    """, terminalPhase.name(), errorCode, nowOdt, job.tenantId(), job.runId());
+            }
             jdbc.update("""
                 UPDATE agent_run_job SET state = 'DEAD', owner = NULL, lease_until = NULL, last_error = ?, updated_at = ?
                 WHERE tenant_id = ? AND run_id = ? AND state = 'LEASED' AND owner = ? AND fence = ?
                 """, errorCode, nowOdt, job.tenantId(), job.runId(), job.owner(), job.fence());
             return null;
         });
+    }
+
+    /**
+     * D-M08-05 r2 §9.1/§9.2: Verifies active origin login session directly via {@code origin_auth_session_ref}
+     * without ever reading {@code auth_session.token_hash} or constructing an {@link Actor}.
+     */
+    private UUID verifyLeasedOriginSessionActiveInTx(UUID tenantId, UUID runId) {
+        var rows = jdbc.queryForList("""
+            SELECT r.patient_id
+            FROM agent_run r
+            JOIN auth_session s ON s.tenant_id = r.tenant_id
+                 AND s.principal_id = r.principal_id
+                 AND s.session_ref = r.origin_auth_session_ref
+                 AND s.revoked_at IS NULL
+                 AND s.expires_at > clock_timestamp()
+            JOIN principal p ON p.tenant_id = r.tenant_id AND p.id = r.principal_id
+                 AND p.patient_id = r.patient_id AND p.active = true
+            JOIN tenant t ON t.id = r.tenant_id AND t.active = true
+            JOIN principal_role pr ON pr.tenant_id = p.tenant_id AND pr.principal_id = p.id AND pr.role = 'PATIENT'
+            JOIN exam_order o ON o.tenant_id = r.tenant_id AND o.id = r.order_id AND o.patient_id = r.patient_id
+            WHERE r.tenant_id = ? AND r.id = ?
+              AND r.run_kind = 'READ_ONLY'
+              AND r.origin_auth_session_ref IS NOT NULL
+            LIMIT 1
+            FOR SHARE OF s, p, t
+            """, tenantId, runId);
+        if (rows.isEmpty()) {
+            throw new RuntimeExceptionEx(403, "ORIGIN_SESSION_INACTIVE", "Original login session is no longer active");
+        }
+        return (UUID) rows.getFirst().get("patient_id");
     }
 
     /**
@@ -2188,7 +2556,7 @@ public final class RecoverableAgentRuntimeService {
             throw new RuntimeExceptionEx(404, "RUN_NOT_FOUND", "Run not found");
         }
         var rRows = jdbc.queryForList("""
-            SELECT * FROM agent_run WHERE tenant_id = ? AND id = ? FOR UPDATE
+            SELECT * FROM agent_run WHERE tenant_id = ? AND id = ? AND run_kind = 'READ_ONLY' FOR UPDATE
             """, tenantId, runId);
         if (rRows.isEmpty() || !principalId.equals(rRows.getFirst().get("principal_id"))
             || !patientId.equals(rRows.getFirst().get("patient_id"))) {
@@ -2218,7 +2586,9 @@ public final class RecoverableAgentRuntimeService {
         return ((Number) rows.getFirst().get("rev")).longValue();
     }
 
-    private UUID verifyActivePatientSelfInTx(Actor actor, UUID tenantId) {
+    private record PatientSessionAuth(UUID patientId, UUID sessionRef) {}
+
+    private PatientSessionAuth verifyActivePatientSelfAndSessionRefInTx(Actor actor, UUID tenantId) {
         if (actor == null || tenantId == null) {
             throw new RuntimeExceptionEx(401, "UNAUTHENTICATED", "Patient actor required");
         }
@@ -2226,7 +2596,7 @@ public final class RecoverableAgentRuntimeService {
             throw new RuntimeExceptionEx(403, "CROSS_TENANT_DENIED", "Cross-tenant access denied");
         }
         var rows = jdbc.queryForList("""
-            SELECT p.patient_id
+            SELECT p.patient_id, s.session_ref
             FROM principal p
             JOIN tenant t ON t.id = p.tenant_id
             JOIN principal_role pr ON pr.tenant_id = p.tenant_id AND pr.principal_id = p.id AND pr.role = 'PATIENT'
@@ -2238,7 +2608,567 @@ public final class RecoverableAgentRuntimeService {
         if (rows.isEmpty()) {
             throw new RuntimeExceptionEx(403, "PATIENT_ROLE_OR_SESSION_INVALID", "Active PATIENT session required");
         }
-        return (UUID) rows.getFirst().get("patient_id");
+        var r = rows.getFirst();
+        return new PatientSessionAuth((UUID) r.get("patient_id"), (UUID) r.get("session_ref"));
+    }
+
+    private UUID verifyActivePatientSelfInTx(Actor actor, UUID tenantId) {
+        return verifyActivePatientSelfAndSessionRefInTx(actor, tenantId).patientId();
+    }
+
+    // =========================================================================
+    // 4. D-M08-05 r1: HTTP-Facing Origin-Session-Bound Commands, Safe Projections & Worker Entry
+    // =========================================================================
+
+    public static UUID deterministicStartSessionId(UUID tenantId, UUID principalId, UUID idempotencyKey) {
+        String material = "RO_START_V1:" + tenantId + ":" + principalId + ":" + idempotencyKey;
+        return UUID.nameUUIDFromBytes(material.getBytes(StandardCharsets.UTF_8));
+    }
+
+    public StartHttpRunResult startRunHttp(
+        Actor actor, UUID tenantId, UUID orderId, UUID idempotencyKey, String initialUtterance
+    ) {
+        if (idempotencyKey == null) {
+            throw new RuntimeExceptionEx(400, "MISSING_IDEMPOTENCY_KEY", "Idempotency-Key UUID is required");
+        }
+        if (actor == null || tenantId == null) {
+            throw new RuntimeExceptionEx(401, "UNAUTHENTICATED", "Patient actor required");
+        }
+        if (!actor.tenantId().equals(tenantId)) {
+            throw new RuntimeExceptionEx(403, "CROSS_TENANT_DENIED", "Cross-tenant access denied");
+        }
+        UUID sessionId = deterministicStartSessionId(tenantId, actor.id(), idempotencyKey);
+        String commandId = "http-start-" + idempotencyKey;
+        StartRunInternalResult res = startRunInternal(
+            actor, tenantId, sessionId, orderId, commandId, initialUtterance, defaultPyExe, defaultAgentDir, true);
+        SafeRunSnapshot snap = readSafeSnapshot(actor, tenantId, res.view().runId());
+        return new StartHttpRunResult(snap, res.replayed());
+    }
+
+    public SafeRunSnapshot submitTurnStrict(
+        Actor actor, UUID tenantId, UUID runId, String commandId, long expectedRunVersion, String utterance
+    ) {
+        verifyOriginSessionBindingOnly(actor, tenantId, runId);
+        com.medslot.infrastructure.observation.Observation.correlation(tenantId,runId);
+        submitTurn(actor, tenantId, runId, commandId, expectedRunVersion, utterance);
+        return readSafeSnapshot(actor, tenantId, runId);
+    }
+
+    public SafeRunSnapshot submitDecisionStrict(
+        Actor actor, UUID tenantId, UUID runId, String commandId, long expectedRunVersion,
+        String pendingActionId, String decisionDigest, boolean accept
+    ) {
+        verifyOriginSessionBindingOnly(actor, tenantId, runId);
+        com.medslot.infrastructure.observation.Observation.correlation(tenantId,runId);
+        submitDecision(actor, tenantId, runId, commandId, expectedRunVersion, pendingActionId, decisionDigest, accept);
+        return readSafeSnapshot(actor, tenantId, runId);
+    }
+
+    public SafeRunSnapshot controlRunStrict(
+        Actor actor, UUID tenantId, UUID runId, String commandId, long expectedRunVersion, String action
+    ) {
+        verifyOriginSessionBindingOnly(actor, tenantId, runId);
+        com.medslot.infrastructure.observation.Observation.correlation(tenantId,runId);
+        String act = action == null ? "" : action.trim().toUpperCase(Locale.ROOT);
+        switch (act) {
+            case "PAUSE" -> pauseRun(actor, tenantId, runId, commandId, expectedRunVersion);
+            case "RESUME" -> resumeRun(actor, tenantId, runId, commandId, expectedRunVersion);
+            case "CANCEL" -> cancelRun(actor, tenantId, runId, commandId, expectedRunVersion);
+            default -> throw new RuntimeExceptionEx(400, "INVALID_CONTROL_ACTION", "Control action must be PAUSE, RESUME, or CANCEL");
+        }
+        return readSafeSnapshot(actor, tenantId, runId);
+    }
+
+    private void verifyOriginSessionBindingOnly(Actor actor, UUID tenantId, UUID runId) {
+        txTemplate.executeWithoutResult(status -> {
+            PatientSessionAuth auth = verifyActivePatientSelfAndSessionRefInTx(actor, tenantId);
+            var rows = jdbc.queryForList("""
+                SELECT principal_id, patient_id, run_kind, origin_auth_session_ref
+                FROM agent_run
+                WHERE tenant_id = ? AND id = ?
+                """, tenantId, runId);
+            if (rows.isEmpty()) {
+                throw new RuntimeExceptionEx(404, "RUN_NOT_FOUND", "Run not found");
+            }
+            var r = rows.getFirst();
+            if (!actor.id().equals(r.get("principal_id"))
+                || !auth.patientId().equals(r.get("patient_id"))
+                || !"READ_ONLY".equals(r.get("run_kind"))) {
+                throw new RuntimeExceptionEx(404, "RUN_NOT_FOUND", "Run not found for authenticated patient");
+            }
+            UUID originRef = (UUID) r.get("origin_auth_session_ref");
+            if (originRef == null) {
+                throw new RuntimeExceptionEx(403, "LEGACY_UNBOUND_RUN", "Run has no bound origin login session");
+            }
+            if (!auth.sessionRef().equals(originRef)) {
+                throw new RuntimeExceptionEx(403, "ORIGIN_SESSION_MISMATCH", "Run belongs to a different login session");
+            }
+        });
+    }
+
+    public void admitStream(Actor actor, UUID tenantId,UUID runId){
+        verifyOriginSessionBindingOnly(actor,tenantId,runId);
+        identity.admission().check(tenantId,actor.id(),com.medslot.infrastructure.overload.HighCostAdmission.Operation.AGENT_SSE,1);
+    }
+    public SafeRunSnapshot readSafeSnapshot(Actor actor, UUID tenantId, UUID runId) {
+        // D-M08-06 §2.1: Unified single REPEATABLE READ, READ ONLY snapshot for H, CKPT_V2, ledger, window & live FACTS_V3!
+        return readSafeEventsPage(actor, tenantId, runId, -1L, 0).snapshot();
+    }
+
+    private Instant[] readCheckpointWindow(UUID tenantId, UUID runId, long ckptSeq) {
+        var rows = jdbc.queryForList("""
+            SELECT state->>'queryWindowStart' AS ws, state->>'queryWindowEnd' AS we
+            FROM agent_checkpoint WHERE tenant_id = ? AND run_id = ? AND seq = ?
+            """, tenantId, runId, ckptSeq);
+        if (rows.isEmpty() || rows.getFirst().get("ws") == null || rows.getFirst().get("we") == null) return null;
+        return new Instant[]{ Instant.parse(rows.getFirst().get("ws").toString()), Instant.parse(rows.getFirst().get("we").toString()) };
+    }
+
+    /**
+     * Short read-only transaction fetching the whitelisted SafeRunSnapshot and (when limit > 0)
+     * up to {@code limit} contiguous committed SafeEvents strictly after {@code afterSeq}.
+     * NEVER holds a DB connection across SSE network I/O.
+     */
+    public StreamPageSnapshot readSafeEventsPage(
+        Actor actor, UUID tenantId, UUID runId, long afterSeq, int limit
+    ) {
+        int effLimit = Math.max(0, Math.min(limit, AgentEventStreamModel.PAGE_LIMIT));
+        return rrReadOnlyTx.execute(status -> {
+            PatientSessionAuth auth = verifyActivePatientSelfAndSessionRefInTx(actor, tenantId);
+            var rows = jdbc.queryForList("""
+                SELECT r.*,
+                       (SELECT MAX(rv.revision) FROM exam_order_revision rv
+                        WHERE rv.tenant_id = r.tenant_id AND rv.order_id = r.order_id) AS live_order_rev
+                FROM agent_run r
+                WHERE r.tenant_id = ? AND r.id = ?
+                """, tenantId, runId);
+            if (rows.isEmpty()) {
+                throw new RuntimeExceptionEx(404, "RUN_NOT_FOUND", "Run not found");
+            }
+            var r = rows.getFirst();
+            if (!actor.id().equals(r.get("principal_id"))
+                || !auth.patientId().equals(r.get("patient_id"))
+                || !"READ_ONLY".equals(r.get("run_kind"))) {
+                throw new RuntimeExceptionEx(404, "RUN_NOT_FOUND", "Run not found for authenticated patient");
+            }
+            UUID originRef = (UUID) r.get("origin_auth_session_ref");
+            if (originRef == null) {
+                throw new RuntimeExceptionEx(403, "LEGACY_UNBOUND_RUN", "Run has no bound origin login session");
+            }
+            if (!auth.sessionRef().equals(originRef)) {
+                throw new RuntimeExceptionEx(403, "ORIGIN_SESSION_MISMATCH", "Run belongs to a different login session");
+            }
+
+            long headSeq = ((Number) r.get("head_seq")).longValue();
+            boolean needFullProjection = (effLimit == 0);
+            SafeRunSnapshot snap = buildSafeSnapshotInTx(actor, tenantId, runId, r, needFullProjection);
+            List<SafeEvent> events = new ArrayList<>();
+            if (effLimit > 0 && afterSeq >= 0L) {
+                // D-M08-05 r2 §11: Explicit upper bound seq <= headSeq inside same RR READ ONLY snapshot!
+                var evRows = jdbc.queryForList("""
+                    SELECT seq, kind, outcome_ref, created_at
+                    FROM agent_run_event
+                    WHERE tenant_id = ? AND run_id = ? AND seq > ? AND seq <= ?
+                    ORDER BY seq ASC
+                    LIMIT ?
+                    """, tenantId, runId, afterSeq, headSeq, effLimit);
+                for (var er : evRows) {
+                    long seq = ((Number) er.get("seq")).longValue();
+                    String rawKind = Objects.toString(er.get("kind"), "");
+                    String outRef = Objects.toString(er.get("outcome_ref"), snap.phase());
+                    SafeEventKind safeKind = AgentEventStreamModel.mapInternalEventKind(rawKind, outRef);
+                    Instant createdAt = ts(er.get("created_at"));
+                    String safeSummary = buildSafeEventSummary(safeKind, outRef);
+                    events.add(new SafeEvent(runId, seq, safeKind, outRef, outRef, safeSummary, createdAt));
+                }
+            }
+            return new StreamPageSnapshot(snap, List.copyOf(events));
+        });
+    }
+
+    private SafeRunSnapshot buildSafeSnapshotInTx(
+        Actor actor, UUID tenantId, UUID runId, Map<String, Object> r, boolean verifyFullView
+    ) {
+        UUID sessionId = (UUID) r.get("session_id");
+        UUID orderId = (UUID) r.get("order_id");
+        long storedRev = ((Number) r.get("order_revision")).longValue();
+        long liveRev = r.get("live_order_rev") == null ? storedRev : ((Number) r.get("live_order_rev")).longValue();
+        Phase phase = Phase.valueOf((String) r.get("phase"));
+        String resumeFrom = r.get("resume_from_phase") == null ? null : r.get("resume_from_phase").toString();
+        long runVer = ((Number) r.get("run_version")).longValue();
+        long headSeq = ((Number) r.get("head_seq")).longValue();
+        long ckptSeq = ((Number) r.get("checkpoint_seq")).longValue();
+        String outcomeCode = r.get("outcome_code") == null ? null : r.get("outcome_code").toString();
+        Instant updatedAt = ts(r.get("updated_at"));
+
+        RunBudget b = parseBudget(r.get("budget"));
+        SafeBudgetView safeBudget = new SafeBudgetView(
+            b.turnsUsed(), b.maxTurns(), b.solvesUsed(), b.maxSolves(), b.whatIfUsed(), b.maxWhatIf());
+
+        SafePendingDecision safePend = null;
+        String pendJson = jsonStr(r.get("pending_decision"));
+        if (pendJson != null && !pendJson.isBlank()) {
+            JsonNode pn = parseJson(pendJson);
+            String actId = pn.path("pendingActionId").asText(null);
+            String dig = pn.has("decisionDigest") ? pn.path("decisionDigest").asText(null) : pn.path("patchDigest").asText(null);
+            String dispDigest = pn.path("displayDigest").asText("");
+            String disp = pn.path("displaySummary").asText(pn.path("summary").asText("待患者确认的约束调整建议"));
+            Instant exp = ts(r.get("waiting_expires_at"));
+            List<String> diffLines = List.of(disp);
+            if (actId != null && dig != null) {
+                safePend = new SafePendingDecision(actId, dig, dispDigest, disp, diffLines, exp);
+            }
+        }
+
+        String validityState = phase.isTerminal() ? "VALID" : "IN_PROGRESS";
+        String solverEngine = "NONE";
+        String proofScope = "NONE";
+        List<SafeCandidateSummary> candidates = new ArrayList<>();
+        List<String> clarifications = new ArrayList<>();
+        List<String> conflictReasons = new ArrayList<>();
+
+        SafeAssistanceGuidance assistance = null;
+        SafePreferenceHint preferenceHint = null;
+
+        if (verifyFullView) {
+            // §10: Verify full CKPT_V2 chain first (never blindly trust checkpoint.state!)
+            VerifiedCheckpointV2 verifiedCkpt = null;
+            try {
+                // D-M08-08 §1.1: ALL four assistance-eligible terminal phases MUST pass full CKPT_V2 chain & phase projection verification!
+                if (phase == Phase.TRIAL_READY || phase == Phase.WAITING_USER || phase == Phase.RUNNING
+                    || phase == Phase.SUSPENDED || phase == Phase.PROVEN_INFEASIBLE
+                    || phase == Phase.UNKNOWN || phase == Phase.STOP_NO_PROGRESS || phase == Phase.BUDGET_EXCEEDED) {
+                    verifiedCkpt = loadAndVerifyCheckpointChainInTx(tenantId, runId, ckptSeq, r);
+                    clarifications.addAll(verifiedCkpt.pendingClarifications());
+                    for (String u : verifiedCkpt.pendingUnsupported()) conflictReasons.add("UNSUPPORTED:" + u);
+                }
+            } catch (RuntimeExceptionEx corrupt) {
+                return new SafeRunSnapshot(
+                    runId, sessionId, orderId, Long.toString(storedRev),
+                    phase.name(), resumeFrom, "INTEGRITY_ERROR", "NONE", "NONE",
+                    Long.toString(runVer), Long.toString(headSeq), Long.toString(ckptSeq),
+                    phase.isTerminal(), liveRev != storedRev,
+                    "CHECKPOINT_INTEGRITY_ERROR", safeBudget, null,
+                    List.of(), List.of(), List.of("CHECKPOINT_INTEGRITY_ERROR"),
+                    AgentEventStreamModel.TRIAL_ONLY_NOTICE, updatedAt, null, null);
+            }
+
+            if (phase == Phase.PROVEN_INFEASIBLE && verifiedCkpt != null) {
+                // D-M08-08 §1.2: Strict 3-way verified proofScope binding (NO lastToolRef / latest-row fallback!)
+                String primOpKey = verifiedCkpt.primaryOperationKey();
+                String primResDigest = verifiedCkpt.primaryResultDigest();
+                if (primOpKey == null || primOpKey.isBlank() || primResDigest == null || primResDigest.isBlank()) {
+                    validityState = "RESULT_UNAVAILABLE";
+                    proofScope = "NONE";
+                    conflictReasons.add("MISSING_PRIMARY_LEDGER_REF");
+                } else {
+                    var psRows = jdbc.queryForList("""
+                        SELECT status, result_digest, result_payload::text AS rp
+                        FROM agent_tool_execution
+                        WHERE tenant_id = ? AND run_id = ? AND operation_key = ? AND tool_name = 'evaluate_read_only'
+                        """, tenantId, runId, primOpKey);
+                    if (psRows.isEmpty() || !"VERIFIED".equals(psRows.getFirst().get("status"))) {
+                        validityState = "INTEGRITY_ERROR";
+                        proofScope = "NONE";
+                        conflictReasons.add("PRIMARY_LEDGER_MISSING_OR_UNVERIFIED");
+                    } else {
+                        var lr = psRows.getFirst();
+                        String storedLedDigest = Objects.toString(lr.get("result_digest"), "");
+                        String rawPayload = Objects.toString(lr.get("rp"), "");
+                        String recomputed = "";
+                        try {
+                            Object parsedObj = CANONICAL_MAPPER.readValue(rawPayload, Object.class);
+                            recomputed = sha256("TOOL_RES_V2", toCanonicalJson(parsedObj));
+                        } catch (Exception ignored) {}
+                        if (!primResDigest.equals(storedLedDigest) || !primResDigest.equals(recomputed)) {
+                            validityState = "INTEGRITY_ERROR";
+                            proofScope = "NONE";
+                            conflictReasons.add("PRIMARY_LEDGER_DIGEST_MISMATCH");
+                        } else {
+                            JsonNode pn = parseJson(rawPayload);
+                            String evalSt = pn.path("evalStatus").asText("");
+                            long irVer = pn.path("irVersion").asLong(-1L);
+                            String irDig = pn.path("irDigest").asText("");
+                            String pScope = pn.path("proofScope").asText("NONE");
+                            boolean irOk = verifiedCkpt.constraintSet() != null
+                                && irVer == verifiedCkpt.constraintSet().version()
+                                && irDig.equals(verifiedCkpt.constraintSet().canonicalDigest());
+                            if (!"PROVEN_INFEASIBLE".equals(evalSt) || !irOk || pScope.isBlank() || "NONE".equals(pScope)) {
+                                validityState = "INTEGRITY_ERROR";
+                                proofScope = "NONE";
+                                conflictReasons.add("PROVEN_INFEASIBLE_PAYLOAD_INVALID");
+                            } else {
+                                proofScope = pScope;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (phase == Phase.TRIAL_READY && verifiedCkpt != null) {
+                String primOpKey = verifiedCkpt.primaryOperationKey();
+                String primResDigest = verifiedCkpt.primaryResultDigest();
+                if (primOpKey == null || primResDigest == null) {
+                    validityState = "RESULT_UNAVAILABLE";
+                    conflictReasons.add("MISSING_PRIMARY_LEDGER_REF");
+                } else {
+                    var ledRows = jdbc.queryForList("""
+                        SELECT status, context_digest, result_digest, result_payload::text AS rp
+                        FROM agent_tool_execution
+                        WHERE tenant_id = ? AND run_id = ? AND operation_key = ?
+                        """, tenantId, runId, primOpKey);
+                    if (ledRows.isEmpty() || !"VERIFIED".equals(ledRows.getFirst().get("status"))) {
+                        validityState = "INTEGRITY_ERROR";
+                        conflictReasons.add("PRIMARY_LEDGER_MISSING_OR_UNVERIFIED");
+                    } else {
+                        var lr = ledRows.getFirst();
+                        String storedLedDigest = Objects.toString(lr.get("result_digest"), "");
+                        String rawPayload = Objects.toString(lr.get("rp"), "");
+                        // Recompute canonical digest from persisted payload & compare with BOTH ledger and checkpoint!
+                        String recomputed = "";
+                        try {
+                            Object parsedObj = CANONICAL_MAPPER.readValue(rawPayload, Object.class);
+                            recomputed = sha256("TOOL_RES_V2", toCanonicalJson(parsedObj));
+                        } catch (Exception ignored) {}
+                        if (!primResDigest.equals(storedLedDigest) || !primResDigest.equals(recomputed)) {
+                            validityState = "INTEGRITY_ERROR";
+                            conflictReasons.add("PRIMARY_LEDGER_DIGEST_MISMATCH");
+                        } else {
+                            JsonNode payloadNode = parseJson(rawPayload);
+                            solverEngine = payloadNode.path("engine").asText("NONE");
+                            proofScope = payloadNode.path("proofScope").asText("NONE");
+                            String storedFacts = Objects.toString(lr.get("context_digest"), "");
+                            String factsVersion = payloadNode.path("factsVersion").asText("");
+                            Instant[] win = readCheckpointWindow(tenantId, runId, ckptSeq);
+                            // Check order revision & booking eligibility (no active hold/appointment)
+                            boolean orderBooked = Boolean.TRUE.equals(jdbc.queryForObject("""
+                                SELECT EXISTS(SELECT 1 FROM appointment WHERE tenant_id=? AND order_id=? AND status <> 'CANCELLED')
+                                    OR EXISTS(SELECT 1 FROM booking_hold WHERE tenant_id=? AND order_id=? AND state = 'HELD')
+                                """, Boolean.class, tenantId, orderId, tenantId, orderId));
+                            if (storedFacts.isBlank() || !"FACTS_V3".equals(factsVersion) || win == null) {
+                                // D-M08-06 §2.1: Legacy FACTS_V2 or missing window cannot be used for online VALID view!
+                                validityState = "RESULT_UNAVAILABLE";
+                                conflictReasons.add("MISSING_FACTS_V3_OR_WINDOW");
+                            } else if (liveRev != storedRev || orderBooked) {
+                                validityState = "STALE";
+                                conflictReasons.add("FACTS_CHANGED_RE_EVALUATE");
+                            } else {
+                                // D-M08-06 §2.1: Compute live FACTS_V3 on the EXACT SAME RR READ ONLY connection!
+                                boolean factsMatched = false;
+                                try {
+                                    java.sql.Connection curConn = org.springframework.jdbc.datasource.DataSourceUtils.getConnection(jdbc.getDataSource());
+                                    String liveFacts = negotiation.readCurrentFactsDigestInTx(
+                                        curConn, tenantId, (UUID) r.get("patient_id"), orderId, storedRev, win[0], win[1]);
+                                    if (storedFacts.equals(liveFacts)) {
+                                        factsMatched = true;
+                                    } else {
+                                        validityState = "STALE";
+                                        conflictReasons.add("FACTS_CHANGED_RE_EVALUATE");
+                                    }
+                                } catch (NegotiationException staleOrRevoked) {
+                                    validityState = "STALE";
+                                    conflictReasons.add("FACTS_CHANGED:" + staleOrRevoked.code());
+                                }
+                                if (factsMatched) {
+                                    // Build structured per-item SafeCandidateSummary from verified ledger witnesses!
+                                    JsonNode wits = payloadNode.path("witnesses");
+                                    int rank = 1;
+                                    if (wits.isArray()) {
+                                        for (JsonNode w : wits) {
+                                            String eng = w.path("engine").asText(solverEngine);
+                                            String br = w.path("branchId").asText(Objects.toString(verifiedCkpt.selectedBranchId(), "primary"));
+                                            String zid = w.path("zoneId").asText("");
+                                            Instant evalAt = w.has("evaluatedAt") ? Instant.parse(w.path("evaluatedAt").asText()) : updatedAt;
+                                            String fd = w.path("factsDigest").asText(storedFacts);
+                                            String cAlias = w.path("candidateAlias").asText("cand-" + rank);
+                                            List<SafeCandidateItemView> itemList = new ArrayList<>();
+                                            if (w.path("items").isArray()) {
+                                                for (JsonNode iv : w.path("items")) {
+                                                    itemList.add(new SafeCandidateItemView(
+                                                        iv.path("itemAlias").asText(""),
+                                                        iv.path("itemName").asText(""),
+                                                        iv.path("serviceStart").asText(""),
+                                                        iv.path("serviceEnd").asText(""),
+                                                        jsonArrayToStrings(iv.path("equipmentNames")),
+                                                        jsonArrayToStrings(iv.path("roomNames")),
+                                                        jsonArrayToStrings(iv.path("staffNames")),
+                                                        iv.path("substitutionNote").asText("")));
+                                                }
+                                            }
+                                            Map<String, Boolean> prefHits = new LinkedHashMap<>();
+                                            if (w.path("softPreferenceHits").isObject()) {
+                                                w.path("softPreferenceHits").fields().forEachRemaining(e -> prefHits.put(e.getKey(), e.getValue().asBoolean()));
+                                            }
+                                            String summ = w.path("summary").asText("试算方案 #" + rank + "（" + eng + "，仅试算未占用号源）");
+                                            candidates.add(new SafeCandidateSummary(
+                                                rank++, cAlias, summ, true, eng, br, zid, evalAt, fd, itemList, prefHits));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // D-M08-07 r1 §2.2 / D-M08-08 §1.1-1.2: Offline service-desk guidance ONLY for verified terminal non-success outcomes.
+            if (phase.isTerminal() && !"INTEGRITY_ERROR".equals(validityState) && !"RESULT_UNAVAILABLE".equals(validityState)) {
+                String assistReason = (outcomeCode != null && !outcomeCode.isBlank()) ? outcomeCode : phase.name();
+                if (phase == Phase.PROVEN_INFEASIBLE) {
+                    String scopeLabel = (proofScope == null || proofScope.isBlank()) ? "NONE" : proofScope;
+                    assistance = new SafeAssistanceGuidance(
+                        "OFFLINE_SERVICE_DESK",
+                        "当前证明范围（" + scopeLabel + "）内未找到满足全部条件的可用组合；请携本人检查任务单前往本机构预约服务台，请工作人员核对可用时段。",
+                        orderId, Long.toString(storedRev), assistReason, scopeLabel);
+                } else if (phase == Phase.UNKNOWN || phase == Phase.STOP_NO_PROGRESS || phase == Phase.BUDGET_EXCEEDED) {
+                    assistance = new SafeAssistanceGuidance(
+                        "OFFLINE_SERVICE_DESK",
+                        "本次试算因超时、预算上限或无进展提前结束，不代表无可用号源；请携本人检查任务单前往本机构预约服务台，请工作人员核对可用时段。",
+                        orderId, Long.toString(storedRev), assistReason,
+                        (proofScope == null || proofScope.isBlank()) ? "NONE" : proofScope);
+                }
+            }
+
+            // D-M08-07 r1 §3.2: Read-time-only display ordering hint on the SAME RR READ ONLY connection.
+            // NEVER written to IR, checkpoint, ledger, budget, facts digest, event history, or formal plan.
+            if (preferenceService != null) {
+                java.sql.Connection curConn = org.springframework.jdbc.datasource.DataSourceUtils.getConnection(jdbc.getDataSource());
+                var pref = preferenceService.readPreferenceInTx(curConn, tenantId, (UUID) r.get("patient_id"));
+                List<String> orderedAliases = List.of();
+                if (pref.state() == PatientTimePreferenceService.PreferenceState.ACTIVE
+                    && pref.value() != null
+                    && "VALID".equals(validityState)
+                    && !candidates.isEmpty()
+                    && safePend == null
+                    && clarifications.isEmpty()
+                    && conflictReasons.isEmpty()
+                    && verifiedCkpt != null
+                    && !isPreferenceOverriddenByConstraints(verifiedCkpt.constraintSet())) {
+                    RankingResult rr = rankSafeCandidates(candidates, pref.value());
+                    if (rr.reordered()) {
+                        orderedAliases = rr.suggestedOrder();
+                    }
+                }
+                preferenceHint = new SafePreferenceHint(Long.toString(pref.version()), orderedAliases);
+            }
+        }
+        return new SafeRunSnapshot(
+            runId, sessionId, orderId, Long.toString(storedRev),
+            phase.name(), resumeFrom, validityState, solverEngine, proofScope,
+            Long.toString(runVer), Long.toString(headSeq), Long.toString(ckptSeq),
+            phase.isTerminal(), liveRev != storedRev || "STALE".equals(validityState),
+            outcomeCode, safeBudget, safePend,
+            candidates, clarifications, conflictReasons,
+            AgentEventStreamModel.TRIAL_ONLY_NOTICE, updatedAt,
+            assistance, preferenceHint);
+    }
+
+    private static boolean isPreferenceOverriddenByConstraints(ConstraintSet cs) {
+        if (cs == null) return true;
+        if (cs.orderedAlternatives() != null && cs.orderedAlternatives().size() > 1) return true;
+        if (cs.pending() != null && !cs.pending().isEmpty()) return true;
+        if (cs.constraints() == null) return true;
+        for (ConstraintEntry entry : cs.constraints()) {
+            if (entry == null || entry.status() != Status.ACTIVE) continue;
+            if (entry.source() == Source.SYSTEM_LOCKED) continue;
+            if (entry.strength() != Strength.HARD) return true;
+            switch (entry.type()) {
+                case ALLOWED_WINDOWS, LATEST_FINISH, EARLIEST_START, SAME_DAY, ALLOW_CROSS_DAY,
+                     PREFERRED_WINDOWS, PREFERRED_EQUIPMENT, PREFERRED_STAFF -> {
+                    return true;
+                }
+                default -> { /* hard device/staff constraints do not override time-of-day display hint */ }
+            }
+        }
+        return false;
+    }
+
+    private static RankingResult rankSafeCandidates(List<SafeCandidateSummary> candidates, TimeOfDayPreference pref) {
+        ZoneId commonZone = null;
+        List<CandidateInput> inputs = new ArrayList<>(candidates.size());
+        for (SafeCandidateSummary c : candidates) {
+            if (c.zoneId() == null || c.zoneId().isBlank()) {
+                return TimeOfDayPreferenceRanker.rank(List.of(), null, true, pref);
+            }
+            ZoneId z;
+            try {
+                z = ZoneId.of(c.zoneId());
+            } catch (Exception ex) {
+                return TimeOfDayPreferenceRanker.rank(List.of(), null, true, pref);
+            }
+            if (commonZone == null) commonZone = z;
+            else if (!commonZone.equals(z)) {
+                return TimeOfDayPreferenceRanker.rank(List.of(), null, true, pref);
+            }
+            List<Instant> starts = new ArrayList<>(c.items().size());
+            for (SafeCandidateItemView iv : c.items()) {
+                if (iv.serviceStart() == null || iv.serviceStart().isBlank()) {
+                    return TimeOfDayPreferenceRanker.rank(List.of(), null, true, pref);
+                }
+                try {
+                    starts.add(OffsetDateTime.parse(iv.serviceStart()).toInstant());
+                } catch (Exception ex) {
+                    try {
+                        starts.add(Instant.parse(iv.serviceStart()));
+                    } catch (Exception ex2) {
+                        return TimeOfDayPreferenceRanker.rank(List.of(), null, true, pref);
+                    }
+                }
+            }
+            inputs.add(new CandidateInput(c.rank(), c.candidateAlias(), starts));
+        }
+        return TimeOfDayPreferenceRanker.rank(inputs, commonZone, false, pref);
+    }
+
+    private static List<String> jsonArrayToStrings(JsonNode arr) {
+        if (arr == null || !arr.isArray()) return List.of();
+        List<String> out = new ArrayList<>();
+        for (JsonNode n : arr) out.add(n.asText());
+        return out;
+    }
+
+    private static String buildSafeEventSummary(SafeEventKind kind, String outcomeRef) {
+        return switch (kind) {
+            case SNAPSHOT -> "已同步当前会话快照";
+            case RESET -> "事件积压已通过最新快照同步";
+            case REFRESH -> "快照较大，请通过详情接口刷新";
+            case USER_INPUT -> "已接收患者协商输入";
+            case DECISION -> "已记录患者条件确认结果";
+            case PAUSED -> "会话已暂停";
+            case RESUMED -> "会话已恢复";
+            case WAITING_USER -> "等待患者进一步确认或补充条件";
+            case TRIAL_READY -> "试算建议已就绪（仅试算，未占用号源）";
+            case CANCELLED -> "会话已取消";
+            case FAILED -> "会话执行终止";
+            case EXPIRED -> "等待确认已超时";
+            case PROGRESS -> "正在处理只读协商步骤";
+        };
+    }
+
+    /**
+     * D-M08-05 r2 §9.1: Background worker entry point using strictly scoped {@link IdentityService.LeasedReadOnlyRef}.
+     * ZERO {@code auth_session.token_hash} lookup and ZERO {@link Actor} construction!
+     */
+    public StepOutcome executeClaimedJobByOriginSession(
+        ClaimedJob job, Instant envStart, Instant envEnd, RoutingMode routingMode, CpSatDelegate cpSat,
+        Duration waitingTtl
+    ) {
+        return executeClaimedJobByOriginSession(job, envStart, envEnd, routingMode, cpSat, waitingTtl, StepFaultHook.NOOP);
+    }
+
+    public StepOutcome executeClaimedJobByOriginSession(
+        ClaimedJob job, Instant envStart, Instant envEnd, RoutingMode routingMode, CpSatDelegate cpSat,
+        Duration waitingTtl, StepFaultHook hook
+    ) {
+        var lease = new IdentityService.LeasedReadOnlyRef(job.tenantId(), job.runId(), job.owner(), job.fence());
+        try(var trace=identity.observation().run(job.tenantId(),job.runId())){
+            com.medslot.infrastructure.observation.Observation.emit(com.medslot.infrastructure.observation.Observation.Operation.AGENT,com.medslot.infrastructure.observation.Observation.Stage.START,com.medslot.infrastructure.observation.Observation.Outcome.OK,com.medslot.infrastructure.observation.Observation.Reason.NONE,System.nanoTime(),null);
+            long began=System.nanoTime();
+            try{
+                var result=executeClaimedJobInternal(job,null,lease,defaultPyExe,defaultAgentDir,envStart,envEnd,routingMode,cpSat,waitingTtl,hook==null?StepFaultHook.NOOP:hook);
+                com.medslot.infrastructure.observation.Observation.emit(com.medslot.infrastructure.observation.Observation.Operation.AGENT,com.medslot.infrastructure.observation.Observation.Stage.FINISH,result.committed()?com.medslot.infrastructure.observation.Observation.Outcome.OK:com.medslot.infrastructure.observation.Observation.Outcome.UNKNOWN,com.medslot.infrastructure.observation.Observation.Reason.NONE,began,null);
+                return result;
+            }catch(RuntimeException unknown){com.medslot.infrastructure.observation.Observation.emit(com.medslot.infrastructure.observation.Observation.Operation.AGENT,com.medslot.infrastructure.observation.Observation.Stage.RESULT,com.medslot.infrastructure.observation.Observation.Outcome.UNKNOWN,com.medslot.infrastructure.observation.Observation.Reason.UNAVAILABLE,began,null);throw unknown;}
+        }
     }
 
     private RunView loadRunViewInTx(UUID tenantId, UUID runId) {
@@ -2359,7 +3289,7 @@ public final class RecoverableAgentRuntimeService {
             JsonNode n = CANONICAL_MAPPER.readTree(raw);
             return new RunBudget(
                 n.path("maxTurns").asInt(6), n.path("turnsUsed").asInt(0),
-                n.path("maxSolves").asInt(8), n.path("solvesUsed").asInt(0),
+                n.path("maxSolves").asInt(12), n.path("solvesUsed").asInt(0),
                 n.path("maxCpSat").asInt(2), n.path("cpSatUsed").asInt(0),
                 n.path("maxWhatIf").asInt(3), n.path("whatIfUsed").asInt(0),
                 n.path("maxFrames").asInt(24), n.path("framesUsed").asInt(0),

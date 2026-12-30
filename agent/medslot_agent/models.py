@@ -84,6 +84,25 @@ class ConstraintSetModel(StrictModel):
     pending: List[str] = Field(default_factory=list, max_length=32)
 
 
+class ChangeProposalModel(StrictModel):
+    protocolVersion: Literal["CHANGE_PROPOSAL_V1"] = "CHANGE_PROPOSAL_V1"
+    intent: Literal["RESCHEDULE", "CANCEL_APPOINTMENT", "STOP_RUN", "QUERY", "CLARIFY", "OUT_OF_DOMAIN"]
+    polarity: Literal["AFFIRMATIVE", "NEGATIVE", "QUESTION"]
+    scope: Literal["ALL_REMAINING", "SUBSET", "UNSPECIFIED"]
+    targetTaskAliases: List[str] = Field(default_factory=list, max_length=16)
+    requestedEquipmentAliases: List[str] = Field(default_factory=list, max_length=16)
+    excludedEquipmentAliases: List[str] = Field(default_factory=list, max_length=16)
+    unknownEquipmentMentions: List[str] = Field(default_factory=list, max_length=16)
+    dayOffset: Optional[int] = Field(default=None, ge=0, le=30)
+    weekday: Optional[int] = Field(default=None, ge=1, le=7)
+    period: Optional[Literal["MORNING", "AFTERNOON"]] = None
+    latestFinishHm: Optional[str] = Field(default=None, max_length=16)
+    earliestStartHm: Optional[str] = Field(default=None, max_length=16)
+    sameDayRequired: bool = False
+    clarifications: List[str] = Field(default_factory=list, max_length=16)
+    unsupported: List[str] = Field(default_factory=list, max_length=16)
+
+
 class WireFrame(StrictModel):
     protocol: Literal["MS_AGENT_RO_V1"]
     sessionRef: str = Field(min_length=1, max_length=64)
@@ -97,6 +116,8 @@ class WireFrame(StrictModel):
         "TOOL_CALL",
         "TOOL_RESULT",
         "DISPLAY",
+        "EXTRACT_CHANGE_PROPOSAL",
+        "CHANGE_PROPOSAL",
     ]
     body: Dict[str, Any]
 

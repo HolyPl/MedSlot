@@ -501,6 +501,19 @@ public final class DelayImpactDetector {
                 OffsetDateTime.ofInstant(entry.minExtStart(), ZoneOffset.UTC),
                 OffsetDateTime.ofInstant(entry.maxExtEnd(), ZoneOffset.UTC),
                 tauOdt, tauOdt);
+            if(ins==0) {
+                // Repeated scans may extend the same source/version risk. Persist only material
+                // changes; V60 attaches a distinct notification wakeup in this root transaction.
+                jdbc.update("""
+                    UPDATE exam_task_delay_impact SET subjects=?::jsonb,extension_start=?,extension_end=?,
+                        detection_cutoff=?,active=true
+                    WHERE tenant_id=? AND target_task_id=? AND source_task_id=? AND source_task_version=? AND impact_kind=?
+                      AND detection_cutoff<=? AND (subjects,extension_start,extension_end,active)
+                        IS DISTINCT FROM (?::jsonb,?::timestamptz,?::timestamptz,true)
+                    """,subjJson,OffsetDateTime.ofInstant(entry.minExtStart(),ZoneOffset.UTC),OffsetDateTime.ofInstant(entry.maxExtEnd(),ZoneOffset.UTC),
+                    tauOdt,tenantId,targetId,sourceTaskId,srcVer,impactKind,tauOdt,subjJson,
+                    OffsetDateTime.ofInstant(entry.minExtStart(),ZoneOffset.UTC),OffsetDateTime.ofInstant(entry.maxExtEnd(),ZoneOffset.UTC));
+            }
 
             // Deterministic multi-source AT_RISK summary derived from active exam_task_delay_impact rows:
             // alternating A/B/A/B scans compute the identical (repSourceId, summaryReason) and never bump exam_task.version!

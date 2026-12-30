@@ -22,16 +22,27 @@ public final class RabbitOutboxTransport implements OutboxPublisher.Transport {
         factory.setChannelRpcTimeout((int)timeoutMillis);
     }
     @Override public void publishConfirmed(OutboxDeliveryStore.Claim event) throws Exception {
+        var observation=event.observation();
+        try(var trace=observation==null?null:event.traceId()==null?observation.root(java.util.UUID.fromString(event.tenantId()),null):observation.resume(java.util.UUID.fromString(event.tenantId()),event.traceId(),event.correlationId(),event.parentId())) {
         try (var connection=factory.newConnection(); var channel=connection.createChannel()) {
             var returned=new AtomicBoolean();
             channel.addReturnListener(message -> returned.set(true));
             channel.confirmSelect();
             var properties=new AMQP.BasicProperties.Builder().deliveryMode(2)
                 .contentType("application/json").messageId(event.eventId())
-                .headers(java.util.Map.of("tenantId",event.tenantId())).build();
+                 .headers(traceHeaders(event)).build();
             channel.basicPublish(exchange,routingKey,true,properties,event.envelope().getBytes(StandardCharsets.UTF_8));
             channel.waitForConfirmsOrDie(timeoutMillis);
             if (returned.get()) throw new IllegalStateException("Unroutable outbox message");
+            if(observation!=null)observation.mqConnected(true);
+
         }
+        } catch(Exception failed){if(observation!=null)observation.mqConnected(false);throw failed;}
     }
+    private static java.util.Map<String,Object> traceHeaders(OutboxDeliveryStore.Claim event){
+        var h=new java.util.HashMap<String,Object>();h.put("tenantId",event.tenantId());
+        var c=com.medslot.infrastructure.observation.Observation.current();
+        h.putAll(event.traceHeaders());return h;
+    }
+
 }

@@ -477,6 +477,7 @@ public final class InternalAppointmentConfirmService {
             var expectations = plan.items().stream()
                 .map(i -> new OrderRuleExpectation(i.itemId(), i.ruleRef(), i.ruleDigest()))
                 .toList();
+            com.medslot.infrastructure.observation.Observation.correlation(tenantId,hold.orderId());
             var order = identity.checkOrderRulesInTx(actor, hold.orderId(), hold.orderRevision(), expectations);
             var orderItemById = new HashMap<UUID, OrderItem>();
             for (var oi : order.items()) orderItemById.put(oi.id(), oi);
@@ -815,6 +816,7 @@ public final class InternalAppointmentConfirmService {
                 HoldEventEnvelope.appointmentConfirmedEventId(tenantId, appointmentId, 1L),
                 HoldEventEnvelope.appointmentConfirmed(tenantId, appointmentId, command.holdId(), 1L, confirmedAt));
             hook.onStage(ConfirmFaultPoint.AFTER_OUTBOX);
+            com.medslot.infrastructure.observation.Observation.committed(com.medslot.infrastructure.observation.Observation.Operation.BOOKING,com.medslot.infrastructure.observation.Observation.Outcome.COMMITTED);
 
             return new ConfirmResult(appointmentId, command.holdId(), newHoldVersion, 1L, "CONFIRMED",
                 confirmedAt, List.copyOf(taskSummaries), false);

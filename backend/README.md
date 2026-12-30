@@ -38,6 +38,8 @@ A0-S04：官方Wrapper3.3.4固定Maven3.9.9；父pom的validate要求JDK21及Mav
 
 ```powershell
 . ./scripts/Use-LocalPostgres.ps1
+# 当 medslot-domain 有新改动或本地 .m2 仓库快照过期时，先执行：
+./backend/mvnw.cmd -B -ntp -f backend/pom.xml -pl medslot-infrastructure -am -DskipTests install
 ./backend/mvnw.cmd -f backend/pom.xml -pl medslot-infrastructure compile exec:java '-Dexec.mainClass=com.medslot.infrastructure.identity.InitializeTenant'
 ./backend/mvnw.cmd -f backend/pom.xml -Ppostgres-it verify
 java -jar backend/medslot-server/target/medslot-server-0.0.1-SNAPSHOT.jar --spring.profiles.active=identity

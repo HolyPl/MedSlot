@@ -161,7 +161,7 @@ public class WaitlistConfiguration {
                 } catch (Exception ex) {
                     brokerErrors.incrementAndGet();
                     closeChannelQuietly();
-                    LOG.debug("WaitlistBackgroundWorker MQ tick skipped: {}", ex.getMessage());
+                    LOG.debug("WaitlistBackgroundWorker MQ tick skipped: {}", ex.getClass().getSimpleName());
                 }
             }
 
@@ -169,7 +169,7 @@ public class WaitlistConfiguration {
             try {
                 waitlistService.sweepDueChangeOffers(20);
             } catch (Exception ex) {
-                LOG.debug("WaitlistBackgroundWorker CHANGE expiry sweep skipped: {}", ex.getMessage());
+                LOG.debug("WaitlistBackgroundWorker CHANGE expiry sweep skipped: {}", ex.getClass().getSimpleName());
             }
 
             // 3. Claim & process up to 2 due waitlist_work items per tick
@@ -182,7 +182,7 @@ public class WaitlistConfiguration {
                     worksCompleted.incrementAndGet();
                     if (res.createdOfferId() != null) offersCreated.incrementAndGet();
                 } catch (Exception ex) {
-                    LOG.warn("WaitlistBackgroundWorker work tick failed: {}", ex.getMessage());
+                    LOG.warn("WaitlistBackgroundWorker work tick failed: {}", ex.getClass().getSimpleName());
                     break;
                 }
             }

@@ -77,7 +77,8 @@ public class IncidentConfiguration {
         @Value("${medslot.mq.port:55672}") int mqPort,
         @Value("${medslot.mq.user:medslot}") String mqUser,
         @Value("${medslot.mq.password:}") String mqPassword,
-        @Value("${medslot.db.schema:public}") String schema
+        @Value("${medslot.db.schema:public}") String schema,
+        @Value("${medslot.incident.mq-namespace:}") String mqNamespace
     ) {
         var cf = new ConnectionFactory();
         cf.setHost(mqHost);
@@ -85,7 +86,8 @@ public class IncidentConfiguration {
         cf.setUsername(mqUser);
         if (mqPassword != null && !mqPassword.isBlank()) cf.setPassword(mqPassword);
         cf.setConnectionTimeout(2_000);
-        return new IncidentMqPipeline(identity.dataSource(), identity, analyzer, recoveryPlanService, cf, "medslot-" + schema);
+        String ns = (mqNamespace != null && !mqNamespace.isBlank()) ? mqNamespace.trim() : ("medslot-" + schema);
+        return new IncidentMqPipeline(identity.dataSource(), identity, analyzer, recoveryPlanService, cf, ns);
     }
 
     @Bean

@@ -276,7 +276,7 @@ public final class InternalBookingHoldService {
                                               String reqDigestV2, String reqDigestV1, FaultHook hook) {
         return identity.withPatientHoldTransaction(actor, tenantId, ctx ->
             createHoldCoreInTx(ctx.jdbc(), ctx.identity(), actor, tenantId, command, plan, canonicalJson,
-                planDigest, reqDigestV2, reqDigestV1, hook, false, null));
+                planDigest, reqDigestV2, reqDigestV1, hook, false, null, null));
     }
 
     /**
@@ -300,7 +300,27 @@ public final class InternalBookingHoldService {
         String reqDigestV2 = CanonicalHoldPlan.requestDigest(tenantId, self.principalId(), command.planId(), command.planDigest());
         String reqDigestV1 = CanonicalHoldPlan.requestDigestV1(tenantId, self.principalId(), command.planId(), command.planDigest());
         return createHoldCoreInTx(jdbc, self, actor, tenantId, command, plan, canonicalJson,
-            computedDigest, reqDigestV2, reqDigestV1, hook == null ? p -> {} : hook, false, null);
+            computedDigest, reqDigestV2, reqDigestV1, hook == null ? p -> {} : hook, false, null, null);
+    }
+
+    /** D-M08-06 §4: Agent-execution Hold creation requiring purpose='AGENT' AND matching agent_run_id. */
+    public HoldResult createPatientAgentHoldInTx(
+        JdbcTemplate jdbc, IdentityService.Self self, Actor actor, UUID tenantId,
+        HoldCommand command, TrustedCandidatePlan plan, UUID expectedAgentRunId, FaultHook hook
+    ) {
+        Objects.requireNonNull(expectedAgentRunId, "expectedAgentRunId");
+        if (plan == null || !plan.tenantId().equals(tenantId) || !plan.planId().equals(command.planId())) {
+            throw new HoldException(ErrorCode.INVALID_INPUT, "plan scope mismatch");
+        }
+        String canonicalJson = CanonicalHoldPlan.canonicalJson(plan);
+        String computedDigest = IdentityService.digest(canonicalJson);
+        if (!computedDigest.equals(command.planDigest())) {
+            throw new HoldException(ErrorCode.CONFLICT, "plan digest mismatch");
+        }
+        String reqDigestV2 = CanonicalHoldPlan.requestDigest(tenantId, self.principalId(), command.planId(), command.planDigest());
+        String reqDigestV1 = CanonicalHoldPlan.requestDigestV1(tenantId, self.principalId(), command.planId(), command.planDigest());
+        return createHoldCoreInTx(jdbc, self, actor, tenantId, command, plan, canonicalJson,
+            computedDigest, reqDigestV2, reqDigestV1, hook == null ? p -> {} : hook, false, null, expectedAgentRunId);
     }
 
     /**
@@ -318,14 +338,14 @@ public final class InternalBookingHoldService {
         var cmd = new HoldCommand(plan.planId(), planDigest, synthIdemKey);
         String reqDigest = CanonicalHoldPlan.requestDigest(tenantId, self.principalId(), plan.planId(), planDigest);
         return createHoldCoreInTx(jdbc, self, workerActor, tenantId, cmd, plan, canonicalJson,
-            planDigest, reqDigest, reqDigest, hook == null ? p -> {} : hook, true, explicitExpiresAt);
+            planDigest, reqDigest, reqDigest, hook == null ? p -> {} : hook, true, explicitExpiresAt, null);
     }
 
     private HoldResult createHoldCoreInTx(JdbcTemplate jdbc, IdentityService.Self self, Actor actor,
                                           UUID tenantId, HoldCommand command, TrustedCandidatePlan plan,
                                           String canonicalJson, String planDigest,
                                           String reqDigestV2, String reqDigestV1, FaultHook hook,
-                                          boolean waitlistMode, Instant explicitExpiresAt) {
+                                          boolean waitlistMode, Instant explicitExpiresAt, UUID expectedAgentRunId) {
 
             // 1. Verify trusted candidate belongs to this exact authenticated PATIENT principal.
             if (!plan.principalId().equals(self.principalId()) || !plan.patientId().equals(self.patientId())) {
@@ -346,7 +366,7 @@ public final class InternalBookingHoldService {
             // 2b. For persisted v3 schedule_plan rows: lock the patient's own plan row BEFORE locking resources (D-M04-01A §4).
             if (plan.v3Binding() != null) {
                 var planRows = jdbc.query("""
-                    SELECT owner_principal_id, patient_id, order_id, order_revision, plan_digest, state, expires_at, purpose
+                    SELECT owner_principal_id, patient_id, order_id, order_revision, plan_digest, state, expires_at, purpose, agent_run_id
                     FROM schedule_plan
                     WHERE tenant_id = ? AND id = ?
                     FOR UPDATE
@@ -360,15 +380,19 @@ public final class InternalBookingHoldService {
                         m.put("state", rs.getString("state"));
                         m.put("expires", rs.getObject("expires_at", OffsetDateTime.class).toInstant());
                         m.put("purpose", rs.getString("purpose"));
+                        m.put("agentRunId", rs.getObject("agent_run_id", UUID.class));
                         return m;
                     },
                     tenantId, plan.planId());
                 if (planRows.isEmpty()) {
                     throw new HoldException(ErrorCode.CONFLICT, "persisted schedule_plan not found");
                 }
-                String expectedPurpose = waitlistMode ? "WAITLIST" : "BOOKING";
+                String expectedPurpose = waitlistMode ? "WAITLIST" : (expectedAgentRunId != null ? "AGENT" : "BOOKING");
                 if (!expectedPurpose.equals(planRows.getFirst().get("purpose"))) {
                     throw new HoldException(ErrorCode.CONFLICT, "schedule_plan purpose mismatch: expected " + expectedPurpose);
+                }
+                if (expectedAgentRunId != null && !expectedAgentRunId.equals(planRows.getFirst().get("agentRunId"))) {
+                    throw new HoldException(ErrorCode.CONFLICT, "schedule_plan agent_run_id mismatch");
                 }
                 var pr = planRows.getFirst();
                 if (!self.principalId().equals(pr.get("owner")) || !self.patientId().equals(pr.get("patient"))) {
@@ -401,6 +425,7 @@ public final class InternalBookingHoldService {
                 throw new HoldException(ErrorCode.UNAUTHORIZED, "order does not belong to patient");
             }
 
+            com.medslot.infrastructure.observation.Observation.correlation(tenantId,plan.orderId());
             // 4. Reject if planId already used, order already HELD/CONFIRMED, or patient hit max active holds.
             Integer existingPlan = jdbc.queryForObject(
                 "SELECT count(*) FROM booking_hold WHERE tenant_id=? AND plan_id=?",
@@ -422,6 +447,20 @@ public final class InternalBookingHoldService {
             if (totalActiveRes >= policy.maxActiveHoldsPerPatient()) {
                 throw new HoldException(ErrorCode.LIMIT_EXCEEDED,
                     "patient active hold/offer limit reached (" + totalActiveRes + "/" + policy.maxActiveHoldsPerPatient() + ")");
+            }
+
+            if (!waitlistMode) {
+                Instant cooldownNow=jdbc.queryForObject("SELECT clock_timestamp()",OffsetDateTime.class).toInstant();
+                var expiries=jdbc.query("""
+                    SELECT h.expires_at FROM booking_hold h JOIN schedule_plan p
+                      ON p.tenant_id=h.tenant_id AND p.id=h.plan_id AND p.patient_id=h.patient_id
+                    WHERE h.tenant_id=? AND h.patient_id=? AND p.purpose IN ('BOOKING','AGENT')
+                      AND h.state IN ('EXPIRED','HELD') AND h.expires_at>? AND h.expires_at<=?
+                    ORDER BY h.expires_at DESC,h.id DESC LIMIT 3
+                    """,(rs,n)->rs.getObject(1,OffsetDateTime.class).toInstant(),tenantId,self.patientId(),
+                    OffsetDateTime.ofInstant(cooldownNow.minusSeconds(900),ZoneOffset.UTC),OffsetDateTime.ofInstant(cooldownNow,ZoneOffset.UTC));
+                Instant retryAt=com.medslot.domain.overload.AdmissionAlgorithms.cooldownUntil(cooldownNow,expiries);
+                if(retryAt!=null)throw new HoldException(retryAt);
             }
 
             // 5. Resolve and lock each item in deterministic itemId text order.
@@ -826,6 +865,7 @@ public final class InternalBookingHoldService {
                     throw new HoldException(ErrorCode.CONFLICT, "failed to consume VERIFIED schedule_plan row");
                 }
                 hook.onStage(FaultPoint.AFTER_PLAN_CONSUME);
+            com.medslot.infrastructure.observation.Observation.committed(com.medslot.infrastructure.observation.Observation.Operation.BOOKING,com.medslot.infrastructure.observation.Observation.Outcome.COMMITTED);
             }
 
             return new HoldResult(holdId, tenantId, order.id(), order.revision(), plan.planId(), planDigest,

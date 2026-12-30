@@ -35,8 +35,13 @@ public final class TransactionalOutbox {
             }
             // No ON CONFLICT: any duplicate identity fails the entire transaction.
             // Table constraints bind the JSON identity/tenant to these trusted columns.
-            jdbc.update("INSERT INTO outbox_event(event_id,tenant_id,envelope) VALUES (?, ?, ?::jsonb)",
-                    eventId, trustedTenantId, envelopeJson);
+            var c=com.medslot.infrastructure.observation.Observation.outboxContext(trustedTenantId);
+            if(c==null) {
+                jdbc.update("INSERT INTO outbox_event(event_id,tenant_id,envelope) VALUES (?, ?, ?::jsonb)",eventId,trustedTenantId,envelopeJson);
+            } else {
+                jdbc.update("INSERT INTO outbox_event(event_id,tenant_id,envelope,trace_id,correlation_id,trace_parent_id) VALUES (?,?,?::jsonb,?,?,?)",eventId,trustedTenantId,envelopeJson,c.trace(),c.correlation(),c.span());
+                com.medslot.infrastructure.observation.Observation.outboxStored(c);
+            }
         });
     }
 }

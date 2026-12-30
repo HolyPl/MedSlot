@@ -42,6 +42,7 @@ public final class RecoveryPlanService {
         .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
 
     public enum SolveFaultPoint {
+        AFTER_CLAIM,
         AFTER_FIRST_PLAN_INSERT,
         BEFORE_JOB_COMPLETE
     }
@@ -167,6 +168,41 @@ public final class RecoveryPlanService {
         }
         String payloadHash = hashStrings("GEN_RECOVERY_PLANS", actor.id().toString(), incidentId.toString(), Long.toString(expectedGeneration));
 
+        GenerateJobResponse replay=identity.withOperatorTransaction(actor,tenantId,ctx->{
+            JdbcTemplate txJdbc = ctx.jdbc();
+            var incRows = txJdbc.queryForList(
+                "SELECT id, department_id, group_id FROM incident WHERE tenant_id = ? AND id = ?",
+                tenantId, incidentId);
+            if (incRows.isEmpty()) throw new IncidentException(404, "INCIDENT_NOT_FOUND", "Incident not found");
+            if (!ctx.departmentId().equals(incRows.getFirst().get("department_id"))) {
+                throw new IncidentException(403, "CROSS_DEPARTMENT_DENIED", "Incident belongs to another department");
+            }
+
+            // Actor-bound receipt check AFTER object-level authorization!
+            var recRows = txJdbc.queryForList("""
+                SELECT actor_principal_id, payload_hash, response_body::text AS body
+                FROM incident_receipt
+                WHERE tenant_id = ? AND operation_type = 'GENERATE_RECOVERY_PLANS' AND idempotency_key = ?
+                """, tenantId, idempotencyKey);
+            if (!recRows.isEmpty()) {
+                var rec = recRows.getFirst();
+                UUID owner = (UUID) rec.get("actor_principal_id");
+                if (owner == null) {
+                    throw new IncidentException(409, "LEGACY_RECEIPT_ACTOR_UNVERIFIED", "Legacy receipt has no actor");
+                }
+                if (!actor.id().equals(owner)) {
+                    throw new IncidentException(409, "IDEMPOTENCY_KEY_OWNED_BY_OTHER", "Idempotency-Key bound to another principal");
+                }
+                if (!payloadHash.equals(rec.get("payload_hash"))) {
+                    throw new IncidentException(409, "IDEMPOTENCY_CONFLICT", "Idempotency-Key reused with different payload");
+                }
+                return deserialize((String) rec.get("body"), GenerateJobResponse.class);
+            }
+
+            return null;
+        });
+        if(replay!=null)return replay;
+        identity.admission().check(tenantId,actor.id(),com.medslot.infrastructure.overload.HighCostAdmission.Operation.RECOVERY_PLAN,2);
         return identity.withOperatorTransaction(actor, tenantId, ctx -> {
             JdbcTemplate txJdbc = ctx.jdbc();
             var incRows = txJdbc.queryForList(
@@ -272,13 +308,27 @@ public final class RecoveryPlanService {
      * Read-only consistent verification: rejects legacy proofFormat < 2, hides stale/cross-dept plans without mutating DB.
      */
     public RecoveryJobDetail getRecoveryPlans(Actor actor, UUID tenantId, UUID incidentId, UUID jobId) {
-        return identity.withOperatorTransaction(actor, tenantId, ctx -> {
-            JdbcTemplate txJdbc = ctx.jdbc();
+        return identity.withOperatorTransaction(actor,tenantId,ctx->readRecoveryPlansInTx(ctx.jdbc(),ctx.identity(),tenantId,incidentId,jobId));
+    }
+
+    /** Lightweight object authorization before SSE admission; full authority/proof is still rechecked by page. */
+    public void authorizeProgressInTx(JdbcTemplate j,IdentityService.Self self,UUID tenant,UUID incident,UUID job){
+        if(!tenant.equals(self.tenantId())||!self.roles().contains("OPERATOR")||self.staffId()==null||self.departmentId()==null)throw new IdentityService.Denied();
+        var rows=j.queryForList("SELECT department_id,group_id FROM incident WHERE tenant_id=? AND id=?",tenant,incident);
+        if(rows.isEmpty())throw new IncidentException(404,"INCIDENT_NOT_FOUND","Incident not found");
+        if(!self.departmentId().equals(rows.getFirst().get("department_id")))throw new IncidentException(403,"CROSS_DEPARTMENT_DENIED","Incident belongs to another department");
+        UUID group=resolveCanonicalGroupRead(j,tenant,(UUID)rows.getFirst().get("group_id"));
+        if(j.queryForList("SELECT id FROM recovery_solve_job WHERE tenant_id=? AND id=? AND group_id=?",tenant,job,group).isEmpty())throw new IncidentException(404,"RECOVERY_JOB_NOT_FOUND","Job not in incident group");
+    }
+
+    /** Same scoped authority/proof checks, reusable by short RR progress reads. */
+    public RecoveryJobDetail readRecoveryPlansInTx(JdbcTemplate txJdbc,IdentityService.Self self,UUID tenantId,UUID incidentId,UUID jobId) {
+        if(!tenantId.equals(self.tenantId()) || !self.roles().contains("OPERATOR") || self.staffId()==null || self.departmentId()==null)throw new IdentityService.Denied();
             var incRows = txJdbc.queryForList(
                 "SELECT id, department_id, group_id FROM incident WHERE tenant_id = ? AND id = ?",
                 tenantId, incidentId);
             if (incRows.isEmpty()) throw new IncidentException(404, "INCIDENT_NOT_FOUND", "Incident not found");
-            if (!ctx.departmentId().equals(incRows.getFirst().get("department_id"))) {
+            if (!self.departmentId().equals(incRows.getFirst().get("department_id"))) {
                 throw new IncidentException(403, "CROSS_DEPARTMENT_DENIED", "Incident belongs to another department");
             }
             UUID canonGroupId = resolveCanonicalGroupRead(txJdbc, tenantId, (UUID) incRows.getFirst().get("group_id"));
@@ -308,9 +358,9 @@ public final class RecoveryPlanService {
             Integer crossDeptCnt = txJdbc.queryForObject("""
                 SELECT count(*) FROM incident_impact
                 WHERE tenant_id = ? AND group_id = ? AND generation = ? AND department_id <> ?
-                """, Integer.class, tenantId, canonGroupId, jobGen, ctx.departmentId());
+                """, Integer.class, tenantId, canonGroupId, jobGen, self.departmentId());
             boolean hasCrossDept = (crossDeptCnt != null && crossDeptCnt > 0)
-                || hasCrossDeptInSnapshot((String) j.get("vsnap"), ctx.departmentId());
+                || hasCrossDeptInSnapshot((String) j.get("vsnap"), self.departmentId());
 
             boolean isStale = false;
             String staleReason = null;
@@ -364,7 +414,6 @@ public final class RecoveryPlanService {
                 (String) j.get("domain_digest"), (String) j.get("proof_level"),
                 ((Number) j.get("scope_layers")).intValue(),
                 (String) j.get("truncation_reason"), (String) j.get("status_reason"), hasCrossDept, plans);
-        });
     }
 
     /** Claims and executes 1 specific job triggered by RabbitMQ {@code RecoverySolveQueued} wakeup (§13). */
@@ -435,6 +484,7 @@ public final class RecoveryPlanService {
         int ready = 0, partial = 0, manual = 0, stale = 0, failed = 0;
         for (var job : claimed) {
             try {
+                if(faultHook!=null)faultHook.check(SolveFaultPoint.AFTER_CLAIM,job.tenantId(),job.jobId(),job.fence());
                 String out = processClaimedJob(job, faultHook, solverTestFaultEnv);
                 switch (out) {
                     case "READY" -> ready++;

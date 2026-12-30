@@ -98,8 +98,38 @@ public final class ReadOnlyNegotiationService {
         String snapshotDigest,
         Map<String, CandidateSlot> slotsByItemAlias,
         long objectiveScore,
-        Map<String, Boolean> softPreferenceHits
-    ) {}
+        Map<String, Boolean> softPreferenceHits,
+        Map<String, List<String>> roomNamesByItemAlias,
+        Map<String, String> substitutionNotesByItemAlias
+    ) {
+        public CandidatePublicView(
+            String candidateAlias, String domainId, String snapshotDigest,
+            Map<String, CandidateSlot> slotsByItemAlias, long objectiveScore,
+            Map<String, Boolean> softPreferenceHits
+        ) {
+            this(candidateAlias, domainId, snapshotDigest, slotsByItemAlias, objectiveScore,
+                softPreferenceHits, Map.of(), Map.of());
+        }
+    }
+
+    /**
+     * D-M08-06 §2.1: Computes live FACTS_V3 digest inside an ALREADY-OPEN RR READ ONLY connection.
+     */
+    public String readCurrentFactsDigestInTx(
+        Connection conn, UUID tenantId, UUID patientId, UUID orderId, long orderRevision,
+        Instant windowStart, Instant windowEnd
+    ) {
+        try {
+            return new OrderCandidateFacade(identity).readFactsDigestWithinCurrentTx(
+                conn, tenantId, patientId, orderId, orderRevision, windowStart, windowEnd);
+        } catch (IdentityService.NotFound nf) {
+            throw new NegotiationException(404, "ORDER_NOT_FOUND", "Order not found");
+        } catch (IdentityService.Conflict cf) {
+            throw new NegotiationException(409, "STALE_ORDER_REVISION", "Order revision changed");
+        } catch (IdentityService.ClockUncertain cu) {
+            throw new NegotiationException(503, "CLOCK_UNCERTAIN", cu.getMessage());
+        }
+    }
 
     public record EvalRecord(
         String branchId,
@@ -190,11 +220,28 @@ public final class ReadOnlyNegotiationService {
                         "Only an active authenticated PATIENT session may load read-only negotiation context");
                 }
                 UUID patientId = (UUID) authRows.getFirst().get("patient_id");
-
                 Instant asOf = tx.queryForObject("SELECT clock_timestamp()", OffsetDateTime.class).toInstant();
+                SessionAliasContext result = buildSessionAliasContextInTx(tx, tenantId, patientActor.id(), patientId, targetOrderId, asOf);
+                conn.commit();
+                return result;
+            } finally {
+                conn.rollback();
+            }
+        } catch (NegotiationException ne) {
+            throw ne;
+        } catch (IdentityService.ClockUncertain cu) {
+            throw new NegotiationException(503, "CLOCK_UNCERTAIN", cu.getMessage());
+        } catch (Exception e) {
+            throw new NegotiationException(500, "READ_CONTEXT_FAILED", "Failed to load patient read-only context: " + e.getMessage());
+        }
+    }
 
-                // Load ONLY this patient's orders that do NOT have an active appointment or HELD booking_hold
-                List<Map<String, Object>> orderRows;
+    private SessionAliasContext buildSessionAliasContextInTx(
+        JdbcTemplate tx, UUID tenantId, UUID principalId, UUID patientId, UUID targetOrderId, Instant asOf
+    ) {
+        String ctxRef = "ctx-" + UUID.randomUUID().toString().substring(0, 12);
+        // Load ONLY this patient's orders that do NOT have an active appointment or HELD booking_hold
+        List<Map<String, Object>> orderRows;
                 if (targetOrderId != null) {
                     orderRows = tx.queryForList("""
                         SELECT o.id AS order_id,
@@ -351,8 +398,7 @@ public final class ReadOnlyNegotiationService {
                         Collections.unmodifiableMap(eqDisp), Collections.unmodifiableMap(stDisp)));
                 }
 
-                conn.commit();
-                return new SessionAliasContext(ctxRef, tenantId, patientActor.id(), patientId, asOf,
+                return new SessionAliasContext(ctxRef, tenantId, principalId, patientId, asOf,
                     List.copyOf(orderViews),
                     Collections.unmodifiableMap(orderUuidByAlias),
                     Collections.unmodifiableMap(orderRevByAlias),
@@ -362,16 +408,6 @@ public final class ReadOnlyNegotiationService {
                     Collections.unmodifiableMap(eqAliasByUuid),
                     Collections.unmodifiableMap(stUuidByAlias),
                     Collections.unmodifiableMap(stAliasByUuid));
-            } finally {
-                conn.rollback();
-            }
-        } catch (NegotiationException ne) {
-            throw ne;
-        } catch (IdentityService.ClockUncertain cu) {
-            throw new NegotiationException(503, "CLOCK_UNCERTAIN", cu.getMessage());
-        } catch (Exception e) {
-            throw new NegotiationException(500, "READ_CONTEXT_FAILED", "Failed to load patient read-only context: " + e.getMessage());
-        }
     }
 
     /**
@@ -440,11 +476,6 @@ public final class ReadOnlyNegotiationService {
         if (!orderAlias.equals(irSet.orderRef()) || expectedRev != irSet.orderRevision()) {
             throw new NegotiationException(409, "STALE_ORDER_REVISION", "IR orderRef/revision does not match session context");
         }
-        OrderPublicView orderView = ctx.orders().stream()
-            .filter(o -> o.orderAlias().equals(orderAlias)).findFirst()
-            .orElseThrow(() -> new NegotiationException(404, "ORDER_NOT_FOUND", orderAlias));
-
-        // 1. Single short RR READ ONLY snapshot for the whole evaluation round (§2.2)
         PatientAuthoritativeSnapshot snap;
         try {
             snap = OrderCandidateFacade.readPatientAuthoritativeSnapshot(
@@ -459,6 +490,98 @@ public final class ReadOnlyNegotiationService {
         } catch (IdentityService.ClockUncertain cu) {
             throw new NegotiationException(503, "CLOCK_UNCERTAIN", cu.getMessage());
         }
+        return evaluateAndDiagnoseOnSnapshot(tenantId, ctx, orderAlias, expectedRev, irSet,
+            snap, envelopeStart, envelopeEnd, routingMode, cpSat, budget, preSolveGate);
+    }
+
+    /**
+     * D-M08-05 r2 §9.1: Strictly leased read-only context loader for background workers.
+     * NEVER queries auth_session.token_hash and NEVER constructs an Actor.
+     */
+    public SessionAliasContext loadLeasedReadOnlyContext(IdentityService.LeasedReadOnlyRef lease) {
+        try {
+            return identity.withLeasedReadOnlySnapshot(lease, ctx ->
+                buildSessionAliasContextInTx(ctx.jdbc(), ctx.tenantId(), ctx.principalId(),
+                    ctx.patientId(), ctx.orderId(), ctx.asOf()));
+        } catch (IdentityService.Denied d) {
+            throw new NegotiationException(403, "ORIGIN_SESSION_OR_LEASE_INVALID", "Leased read-only authority revoked");
+        } catch (IdentityService.NotFound nf) {
+            throw new NegotiationException(404, "ORDER_NOT_FOUND", "Order not found");
+        } catch (IdentityService.ClockUncertain cu) {
+            throw new NegotiationException(503, "CLOCK_UNCERTAIN", cu.getMessage());
+        }
+    }
+
+    /**
+     * D-M08-05 r2 §9.1: Reads current authoritative facts digest under active LeasedReadOnlyRef.
+     */
+    public String readCurrentFactsDigest(
+        IdentityService.LeasedReadOnlyRef lease, long expectedRev,
+        Instant envelopeStart, Instant envelopeEnd
+    ) {
+        try {
+            PatientAuthoritativeSnapshot snap = OrderCandidateFacade.readLeasedPatientAuthoritativeSnapshot(
+                identity, lease, expectedRev, envelopeStart, envelopeEnd, List.of());
+            return snap.factsDigest();
+        } catch (IdentityService.Denied d) {
+            throw new NegotiationException(403, "ORIGIN_SESSION_OR_LEASE_INVALID", "Leased read-only authority revoked");
+        } catch (IdentityService.NotFound nf) {
+            throw new NegotiationException(404, "ORDER_NOT_FOUND", "Order not found");
+        } catch (IdentityService.Conflict cf) {
+            throw new NegotiationException(409, "STALE_ORDER_REVISION", "Order revision changed");
+        } catch (IdentityService.ClockUncertain cu) {
+            throw new NegotiationException(503, "CLOCK_UNCERTAIN", cu.getMessage());
+        }
+    }
+
+    /**
+     * D-M08-05 r2 §9.1: Evaluates & diagnoses under active LeasedReadOnlyRef (ZERO Actor / ZERO token_hash!).
+     */
+    public ReadOnlyEvalResponse evaluateAndDiagnose(
+        IdentityService.LeasedReadOnlyRef lease, SessionAliasContext ctx,
+        String orderAlias, ConstraintSet irSet,
+        Instant envelopeStart, Instant envelopeEnd,
+        RoutingMode routingMode, CpSatDelegate cpSat,
+        NegotiationBudget budget, PreSolveBudgetGate preSolveGate
+    ) {
+        if (ctx == null || !ctx.tenantId().equals(lease.tenantId())) {
+            throw new NegotiationException(403, "CONTEXT_OWNER_MISMATCH", "Context tenant mismatch");
+        }
+        UUID orderId = ctx.orderUuidByAlias().get(orderAlias);
+        Long expectedRev = ctx.orderRevisionByAlias().get(orderAlias);
+        if (orderId == null || expectedRev == null) {
+            throw new NegotiationException(404, "ORDER_ALIAS_NOT_FOUND", "Unknown order alias: " + orderAlias);
+        }
+        if (!orderAlias.equals(irSet.orderRef()) || expectedRev != irSet.orderRevision()) {
+            throw new NegotiationException(409, "STALE_ORDER_REVISION", "IR orderRef/revision mismatch");
+        }
+        PatientAuthoritativeSnapshot snap;
+        try {
+            snap = OrderCandidateFacade.readLeasedPatientAuthoritativeSnapshot(
+                identity, lease, expectedRev, envelopeStart, envelopeEnd, List.of());
+        } catch (IdentityService.Denied d) {
+            throw new NegotiationException(403, "ORIGIN_SESSION_OR_LEASE_INVALID", "Leased read-only authority revoked");
+        } catch (IdentityService.NotFound nf) {
+            throw new NegotiationException(404, "ORDER_NOT_FOUND", "Order not found");
+        } catch (IdentityService.Conflict cf) {
+            throw new NegotiationException(409, "STALE_ORDER_REVISION", "Order revision changed");
+        } catch (IdentityService.ClockUncertain cu) {
+            throw new NegotiationException(503, "CLOCK_UNCERTAIN", cu.getMessage());
+        }
+        return evaluateAndDiagnoseOnSnapshot(lease.tenantId(), ctx, orderAlias, expectedRev, irSet,
+            snap, envelopeStart, envelopeEnd, routingMode, cpSat, budget, preSolveGate);
+    }
+
+    private ReadOnlyEvalResponse evaluateAndDiagnoseOnSnapshot(
+        UUID tenantId, SessionAliasContext ctx, String orderAlias, long expectedRev,
+        ConstraintSet irSet, PatientAuthoritativeSnapshot snap,
+        Instant envelopeStart, Instant envelopeEnd,
+        RoutingMode routingMode, CpSatDelegate cpSat,
+        NegotiationBudget budget, PreSolveBudgetGate preSolveGate
+    ) {
+        OrderPublicView orderView = ctx.orders().stream()
+            .filter(o -> o.orderAlias().equals(orderAlias)).findFirst()
+            .orElseThrow(() -> new NegotiationException(404, "ORDER_NOT_FOUND", orderAlias));
 
         Map<String, Long> durUsByItem = new LinkedHashMap<>();
         for (ItemPublicView iv : orderView.items()) {
@@ -473,6 +596,8 @@ public final class ReadOnlyNegotiationService {
         final EvalRecord[] primaryEval = {null};
         final List<EvalRecord> simulationEvals = new ArrayList<>();
         final int[] evalCallCount = {0};
+        final Map<String, Map<String, List<String>>> primaryRoomNames = new HashMap<>();
+        final Map<String, Map<String, String>> primarySubNotes = new HashMap<>();
 
         BranchEvaluator realEvaluator = (candidateSet, activeBranchId) -> {
             boolean isPrimary = (evalCallCount[0]++ == 0);
@@ -537,33 +662,80 @@ public final class ReadOnlyNegotiationService {
                     solveRes.completenessError(), List.of(), null);
             }
 
+            // Batch-load room display names for this tenant once per evaluation (D-M08-06 §2.1, O(1) SQL)
+            Map<UUID, String> roomDisplayById = new HashMap<>();
+            if (!snap.cfg().rooms().isEmpty()) {
+                var rJdbc = new JdbcTemplate(identity.dataSource());
+                rJdbc.query("SELECT id, name FROM exam_room WHERE tenant_id = ?", (rs, n) -> {
+                    roomDisplayById.put(rs.getObject(1, UUID.class), rs.getString(2));
+                    return null;
+                }, tenantId);
+            }
+
             List<VerifiedWitnessView> verifiedViews = new ArrayList<>();
+            Map<String, Map<String, List<String>>> candRoomNames = new HashMap<>();
+            Map<String, Map<String, String>> candSubNotes = new HashMap<>();
             int cSeq = 1;
             int rawCandCount = solveRes.verifiedCandidates().size();
             for (VerifiedCandidate vc : solveRes.verifiedCandidates()) {
                 Map<String, CandidateSlot> slotsByAlias = new LinkedHashMap<>();
+                Map<String, List<String>> roomNamesByAlias = new LinkedHashMap<>();
+                Map<String, String> subNotesByAlias = new LinkedHashMap<>();
                 for (var be : vc.bindingsByItem().entrySet()) {
-                    String iAlias = itemAliasMap.get(be.getKey());
+                    UUID itemId = be.getKey();
+                    String iAlias = itemAliasMap.get(itemId);
                     ChoiceBinding cb = be.getValue();
                     Set<String> eqAliases = new TreeSet<>();
                     Set<String> stAliases = new TreeSet<>();
+                    Set<String> rmNames = new TreeSet<>();
+                    Set<UUID> chosenEqIds = new HashSet<>();
                     for (var u : cb.units()) {
                         if ("EQUIPMENT".equals(u.resourceKind())) {
+                            chosenEqIds.add(u.resourceId());
                             String ea = ctx.equipmentAliasByUuid().get(u.resourceId());
                             if (ea != null) eqAliases.add(ea);
                         } else if ("STAFF".equals(u.resourceKind())) {
                             String sa = ctx.staffAliasByUuid().get(u.resourceId());
                             if (sa != null) stAliases.add(sa);
+                        } else if ("ROOM".equals(u.resourceKind())) {
+                            String rn = roomDisplayById.get(u.resourceId());
+                            if (rn != null && !rn.isBlank()) rmNames.add(rn);
                         }
                     }
+                    String subNote = "";
+                    var rule = snap.cfg().rulesByItem().get(itemId);
+                    if (rule != null && rule.substitutions() != null && !rule.substitutions().isEmpty()) {
+                        List<String> notes = new ArrayList<>();
+                        for (var sub : rule.substitutions()) {
+                            if (chosenEqIds.contains(sub.targetId()) && !chosenEqIds.contains(sub.sourceId())) {
+                                String srcA = ctx.equipmentAliasByUuid().get(sub.sourceId());
+                                String dstA = ctx.equipmentAliasByUuid().get(sub.targetId());
+                                String srcN = srcA == null ? "原设备" : orderView.equipmentDisplayByAlias().getOrDefault(srcA, srcA);
+                                String dstN = dstA == null ? "替代设备" : orderView.equipmentDisplayByAlias().getOrDefault(dstA, dstA);
+                                notes.add(srcN + "→" + dstN);
+                            }
+                        }
+                        if (!notes.isEmpty()) subNote = "替代:" + String.join(",", notes);
+                    }
                     slotsByAlias.put(iAlias, new CandidateSlot(iAlias, cb.serviceStart(), cb.serviceEnd(), eqAliases, stAliases));
+                    roomNamesByAlias.put(iAlias, List.copyOf(rmNames));
+                    subNotesByAlias.put(iAlias, subNote);
                 }
                 IrReplayResult replay = ConstraintCompiler.verifyCandidateAgainstIr(candidateSet, activeBranchId, compileCtx, slotsByAlias);
                 if (replay.valid()) {
+                    String cAlias = "cand-" + (cSeq++);
                     verifiedViews.add(new VerifiedWitnessView(
-                        "cand-" + (cSeq++), vc.domainId(), vc.snapshotDigest(),
+                        cAlias, vc.domainId(), vc.snapshotDigest(),
                         slotsByAlias, vc.objective().makespanUs(), replay.softPreferenceHits()));
+                    candRoomNames.put(cAlias, roomNamesByAlias);
+                    candSubNotes.put(cAlias, subNotesByAlias);
                 }
+            }
+            if (isPrimary) {
+                primaryRoomNames.clear();
+                primaryRoomNames.putAll(candRoomNames);
+                primarySubNotes.clear();
+                primarySubNotes.putAll(candSubNotes);
             }
 
             // D-M08-02 §1.4: Independent IR verification failure MUST return UNKNOWN/VERIFICATION_FAILED, never PROVEN_INFEASIBLE!
@@ -604,7 +776,9 @@ public final class ReadOnlyNegotiationService {
 
         List<CandidatePublicView> pubCands = diag.baseCandidates().stream()
             .map(w -> new CandidatePublicView(w.candidateAlias(), w.domainId(), w.snapshotDigest(),
-                w.slotsByItem(), w.objectiveScore(), w.softPreferenceHits()))
+                w.slotsByItem(), w.objectiveScore(), w.softPreferenceHits(),
+                primaryRoomNames.getOrDefault(w.candidateAlias(), Map.of()),
+                primarySubNotes.getOrDefault(w.candidateAlias(), Map.of())))
             .toList();
 
         EvalRecord prim = primaryEval[0] != null ? primaryEval[0]

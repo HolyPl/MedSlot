@@ -573,6 +573,13 @@ public final class IsolatedPythonAgentHost implements AutoCloseable {
                 }
                 case "REVOKE" -> ops.add(PatchOp.revoke(opNode.path("targetConstraintId").asText()));
                 case "CONFIRM" -> ops.add(PatchOp.confirm(opNode.path("targetConstraintId").asText()));
+                case "REPLACE" -> {
+                    ConstraintValue val = opNode.hasNonNull("value") ? parseValue(opNode.path("value")) : null;
+                    Strength str = opNode.hasNonNull("strength") ? Strength.valueOf(opNode.path("strength").asText()) : null;
+                    RelaxationPolicy rel = opNode.hasNonNull("relaxation")
+                        ? RelaxationPolicy.valueOf(opNode.path("relaxation").asText()) : null;
+                    ops.add(PatchOp.replace(opNode.path("targetConstraintId").asText(), val, str, rel));
+                }
                 case "RELAX" -> {
                     ConstraintValue val = opNode.has("value") && !opNode.path("value").isNull()
                         ? parseValue(opNode.path("value")) : null;
@@ -603,5 +610,135 @@ public final class IsolatedPythonAgentHost implements AutoCloseable {
             for (JsonNode rn : v.path("resourceAliases")) res.add(rn.asText());
         }
         return new ConstraintValue(inst, inc, wins, res, flag);
+    }
+
+    // =========================================================================
+    // D-M08-04 r2 §9: Short-lived Isolated Python Change Proposal Extractor (CHANGE_PROPOSAL_V1)
+    // =========================================================================
+
+    public record ChangeProposalResult(
+        boolean protocolOk,
+        String errorCode,
+        String intent,
+        String polarity,
+        String scope,
+        List<String> targetTaskAliases,
+        List<String> requestedEquipmentAliases,
+        List<String> excludedEquipmentAliases,
+        List<String> unknownEquipmentMentions,
+        Integer dayOffset,
+        Integer weekday,
+        String period,
+        String latestFinishHm,
+        String earliestStartHm,
+        boolean sameDayRequired,
+        List<String> clarifications,
+        List<String> unsupported
+    ) {}
+
+    /**
+     * Spawns an isolated short-lived Python/Pydantic subprocess with stripped environment (zero DB/MQ/Redis/secret access)
+     * and sends a single EXTRACT_CHANGE_PROPOSAL frame containing ONLY alias-safe task/equipment display names.
+     */
+    public static ChangeProposalResult extractChangeProposalStandalone(
+        Path pythonExecutable, Path agentWorkingDir,
+        String sessionRef, String turnId, String utterance,
+        Map<String, Object> appointmentContext, long timeoutMs
+    ) {
+        if (pythonExecutable == null || agentWorkingDir == null) {
+            return new ChangeProposalResult(false, "PYTHON_NOT_CONFIGURED", "CLARIFY", "AFFIRMATIVE", "UNSPECIFIED",
+                List.of(), List.of(), List.of(), List.of(), null, null, null, null, null, false, List.of("PYTHON_NOT_CONFIGURED"), List.of());
+        }
+        Process proc = null;
+        try {
+            ProcessBuilder pb = new ProcessBuilder(pythonExecutable.toString(), "-u", "-m", "medslot_agent.runner");
+            pb.directory(agentWorkingDir.toFile());
+            Map<String, String> env = pb.environment();
+            String sysRoot = env.get("SystemRoot");
+            String pathVal = env.get("PATH");
+            env.clear();
+            if (sysRoot != null) env.put("SystemRoot", sysRoot);
+            if (pathVal != null) env.put("PATH", pathVal);
+            env.put("PYTHONUTF8", "1");
+            env.put("PYTHONIOENCODING", "utf-8");
+            pb.redirectErrorStream(false);
+            proc = pb.start();
+
+            Map<String, Object> frame = new LinkedHashMap<>();
+            frame.put("protocol", PROTOCOL);
+            frame.put("sessionRef", sessionRef);
+            frame.put("turnId", turnId);
+            frame.put("requestId", "chg-" + UUID.randomUUID().toString().substring(0, 8));
+            frame.put("type", "EXTRACT_CHANGE_PROPOSAL");
+            frame.put("body", Map.of(
+                "utterance", utterance == null ? "" : utterance,
+                "appointmentContext", appointmentContext == null ? Map.of() : appointmentContext));
+
+            try (BufferedWriter w = new BufferedWriter(new OutputStreamWriter(proc.getOutputStream(), StandardCharsets.UTF_8))) {
+                w.write(MAPPER.writeValueAsString(frame));
+                w.write('\n');
+                w.flush();
+            }
+
+            final Process fProc = proc;
+            ExecutorService ex = Executors.newSingleThreadExecutor();
+            String line;
+            try {
+                Future<String> fut = ex.submit(() -> {
+                    try (BufferedReader r = new BufferedReader(new InputStreamReader(fProc.getInputStream(), StandardCharsets.UTF_8))) {
+                        return r.readLine();
+                    }
+                });
+                line = fut.get(Math.max(1000L, timeoutMs), TimeUnit.MILLISECONDS);
+            } finally {
+                ex.shutdownNow();
+            }
+            if (line == null || line.getBytes(StandardCharsets.UTF_8).length > MAX_FRAME_BYTES) {
+                return new ChangeProposalResult(false, "SUBPROCESS_EOF_OR_OVERSIZE", "CLARIFY", "AFFIRMATIVE", "UNSPECIFIED",
+                    List.of(), List.of(), List.of(), List.of(), null, null, null, null, null, false, List.of("EXTRACTOR_ERROR"), List.of());
+            }
+            JsonNode root = MAPPER.readTree(line);
+            if (!PROTOCOL.equals(root.path("protocol").asText()) || !"CHANGE_PROPOSAL".equals(root.path("type").asText())) {
+                return new ChangeProposalResult(false, "INVALID_FRAME_TYPE", "CLARIFY", "AFFIRMATIVE", "UNSPECIFIED",
+                    List.of(), List.of(), List.of(), List.of(), null, null, null, null, null, false, List.of("EXTRACTOR_ERROR"), List.of());
+            }
+            JsonNode b = root.path("body");
+            if (!"CHANGE_PROPOSAL_V1".equals(b.path("protocolVersion").asText())) {
+                return new ChangeProposalResult(false, "INVALID_PROPOSAL_VERSION", "CLARIFY", "AFFIRMATIVE", "UNSPECIFIED",
+                    List.of(), List.of(), List.of(), List.of(), null, null, null, null, null, false, List.of("EXTRACTOR_ERROR"), List.of());
+            }
+            return new ChangeProposalResult(
+                true, null,
+                b.path("intent").asText("CLARIFY"),
+                b.path("polarity").asText("AFFIRMATIVE"),
+                b.path("scope").asText("UNSPECIFIED"),
+                readStringList(b.path("targetTaskAliases")),
+                readStringList(b.path("requestedEquipmentAliases")),
+                readStringList(b.path("excludedEquipmentAliases")),
+                readStringList(b.path("unknownEquipmentMentions")),
+                b.path("dayOffset").isInt() ? b.path("dayOffset").asInt() : null,
+                b.path("weekday").isInt() ? b.path("weekday").asInt() : null,
+                b.path("period").isTextual() ? b.path("period").asText() : null,
+                b.path("latestFinishHm").isTextual() ? b.path("latestFinishHm").asText() : null,
+                b.path("earliestStartHm").isTextual() ? b.path("earliestStartHm").asText() : null,
+                b.path("sameDayRequired").asBoolean(false),
+                readStringList(b.path("clarifications")),
+                readStringList(b.path("unsupported")));
+        } catch (Exception e) {
+            return new ChangeProposalResult(false, "EXTRACTOR_EXCEPTION:" + e.getClass().getSimpleName(),
+                "CLARIFY", "AFFIRMATIVE", "UNSPECIFIED",
+                List.of(), List.of(), List.of(), List.of(), null, null, null, null, null, false, List.of("EXTRACTOR_ERROR"), List.of());
+        } finally {
+            if (proc != null) {
+                proc.destroyForcibly();
+            }
+        }
+    }
+
+    private static List<String> readStringList(JsonNode arr) {
+        if (arr == null || !arr.isArray()) return List.of();
+        List<String> out = new ArrayList<>();
+        for (JsonNode n : arr) out.add(n.asText());
+        return List.copyOf(out);
     }
 }

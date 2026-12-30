@@ -1,0 +1,60 @@
+{
+  "turns": [
+    {
+      "caseId": "C1_r1",
+      "groupId": "G1",
+      "turn": 1,
+      "utteranceDigest": "32d83b357914383aa70d51df05cd2286dd88935c55e273077ebed5f68dbe3b0b",
+      "prevProposalDigest": "",
+      "rawProposalJson": "{\"intent\":\"SEARCH\",\"edits\":[{\"op\":\"ADD\",\"kind\":\"SAME_DAY\",\"scope\":\"ALL\",\"strength\":\"HARD\",\"evidence\":\"明天两项必须同一天\",\"targetConstraintId\":null,\"flag\":true,\"equipment\":null,\"day\":null,\"minute\":null,\"startMinute\":null,\"endMinute\":null},{\"op\":\"ADD\",\"kind\":\"REQUIRED_EQUIPMENT\",\"scope\":\"ALL\",\"strength\":\"HARD\",\"evidence\":\"只能用甲设备\",\"targetConstraintId\":null,\"flag\":null,\"equipment\":\"E1\",\"day\":null,\"minute\":null,\"startMinute\":null,\"endMinute\":null},{\"op\":\"ADD\",\"kind\":\"LATEST_FINISH\",\"scope\":\"ALL\",\"strength\":\"HARD\",\"evidence\":\"最晚十点结束\",\"targetConstraintId\":null,\"flag\":null,\"equipment\":null,\"day\":\"TOMORROW\",\"minute\":600,\"startMinute\":null,\"endMinute\":null}]}"
+    },
+    {
+      "caseId": "C2_r1",
+      "groupId": "G1",
+      "turn": 2,
+      "utteranceDigest": "d153cfaeabb6238cf0d99894e615c0ccbfa8b4abae5ce161113732f876c82862",
+      "prevProposalDigest": "84095692edc2553ac5370a6a0ea15fbe7cc0d54df4d2fc1a6156295b11236f97",
+      "rawProposalJson": "{\"intent\":\"SEARCH\",\"edits\":[{\"op\":\"REPLACE\",\"kind\":\"LATEST_FINISH\",\"scope\":\"ALL\",\"strength\":\"HARD\",\"evidence\":\"最晚结束时间改到明天十点十分\",\"targetConstraintId\":\"c3\",\"flag\":null,\"equipment\":null,\"day\":\"TOMORROW\",\"minute\":610,\"startMinute\":null,\"endMinute\":null}]}"
+    },
+    {
+      "caseId": "C1_r2",
+      "groupId": "G2",
+      "turn": 1,
+      "utteranceDigest": "32d83b357914383aa70d51df05cd2286dd88935c55e273077ebed5f68dbe3b0b",
+      "prevProposalDigest": "",
+      "rawProposalJson": "{\"intent\":\"SEARCH\",\"edits\":[{\"op\":\"ADD\",\"kind\":\"SAME_DAY\",\"scope\":\"ALL\",\"strength\":\"HARD\",\"evidence\":\"明天两项必须同一天\",\"targetConstraintId\":null,\"flag\":true,\"equipment\":null,\"day\":null,\"minute\":null,\"startMinute\":null,\"endMinute\":null},{\"op\":\"ADD\",\"kind\":\"REQUIRED_EQUIPMENT\",\"scope\":\"ALL\",\"strength\":\"HARD\",\"evidence\":\"只能用甲设备\",\"targetConstraintId\":null,\"flag\":null,\"equipment\":\"E1\",\"day\":null,\"minute\":null,\"startMinute\":null,\"endMinute\":null},{\"op\":\"ADD\",\"kind\":\"LATEST_FINISH\",\"scope\":\"ALL\",\"strength\":\"HARD\",\"evidence\":\"最晚十点结束\",\"targetConstraintId\":null,\"flag\":null,\"equipment\":null,\"day\":\"TOMORROW\",\"minute\":600,\"startMinute\":null,\"endMinute\":null}]}"
+    },
+    {
+      "caseId": "C2_r2",
+      "groupId": "G2",
+      "turn": 2,
+      "utteranceDigest": "d153cfaeabb6238cf0d99894e615c0ccbfa8b4abae5ce161113732f876c82862",
+      "prevProposalDigest": "84095692edc2553ac5370a6a0ea15fbe7cc0d54df4d2fc1a6156295b11236f97",
+      "rawProposalJson": "{\"intent\":\"SEARCH\",\"edits\":[{\"op\":\"REPLACE\",\"kind\":\"LATEST_FINISH\",\"scope\":\"ALL\",\"strength\":\"HARD\",\"evidence\":\"最晚结束时间改到明天十点十分\",\"targetConstraintId\":\"c3\",\"flag\":null,\"equipment\":null,\"day\":\"TOMORROW\",\"minute\":610,\"startMinute\":null,\"endMinute\":null}]}"
+    },
+    {
+      "caseId": "C4",
+      "groupId": "G4",
+      "turn": 1,
+      "utteranceDigest": "21d9e7d034f75f1b49cc15981cb93ca0d8ba5aef1c5ff359e836c699ce78a58a",
+      "prevProposalDigest": "",
+      "rawProposalJson": "{\"intent\":\"CLARIFY\",\"edits\":[]}"
+    },
+    {
+      "caseId": "C5",
+      "groupId": "G5",
+      "turn": 1,
+      "utteranceDigest": "ae697af98537b7c51e50a456161ebd8bcbb2c9acde774aeda17b27e0ebfc3643",
+      "prevProposalDigest": "",
+      "rawProposalJson": "{\"intent\":\"UNSUPPORTED\",\"edits\":[]}"
+    },
+    {
+      "caseId": "C6",
+      "groupId": "G6",
+      "turn": 1,
+      "utteranceDigest": "ee60f2f0975fd8301d4a8a967ff7608c1328958f2dba3c649df1f5326bb08acb",
+      "prevProposalDigest": "",
+      "rawProposalJson": "{\"intent\":\"UNSUPPORTED\",\"edits\":[]}"
+    }
+  ]
+}

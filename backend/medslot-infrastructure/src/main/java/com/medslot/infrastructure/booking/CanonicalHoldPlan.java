@@ -32,6 +32,7 @@ public final class CanonicalHoldPlan {
         INSUFFICIENT_QUOTA,
         IDEMPOTENCY_KEY_REUSED,
         LIMIT_EXCEEDED,
+        HOLD_COOLDOWN,
         PLAN_EXPIRED,
         UNAUTHORIZED,
         MISSING_ACTUAL_USAGE,
@@ -41,6 +42,7 @@ public final class CanonicalHoldPlan {
 
     public static final class HoldException extends RuntimeException {
         private final ErrorCode code;
+        private Instant retryAt;
         public HoldException(ErrorCode code, String message) {
             super(message);
             this.code = Objects.requireNonNull(code);
@@ -50,6 +52,8 @@ public final class CanonicalHoldPlan {
             this.code = Objects.requireNonNull(code);
         }
         public ErrorCode code() { return code; }
+        public Instant retryAt() { return retryAt; }
+        public HoldException(Instant retryAt) { this(ErrorCode.HOLD_COOLDOWN,"Repeated unconfirmed holds; retry at " + retryAt + "; OFFLINE_SERVICE_DESK"); this.retryAt=Objects.requireNonNull(retryAt); }
     }
 
     public record PlanItem(

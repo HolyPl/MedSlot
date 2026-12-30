@@ -375,3 +375,205 @@ def extract_chinese_turn(
         res.clarifications.append("NEED_TIME_OR_RESOURCE_PREFERENCE")
 
     return res
+
+
+_WEEKDAY_MAP = {
+    "周一": 1, "星期一": 1,
+    "周二": 2, "星期二": 2,
+    "周三": 3, "星期三": 3,
+    "周四": 4, "星期四": 4,
+    "周五": 5, "星期五": 5,
+    "周六": 6, "星期六": 6,
+    "周日": 7, "周天": 7, "星期日": 7, "星期天": 7,
+}
+
+
+def extract_chinese_change_proposal(
+    utterance: str,
+    appointment_ctx: Dict[str, Any],
+) -> Dict[str, Any]:
+    """
+    D-M08-04 r2 §9: Strict read-only change proposal extractor (CHANGE_PROPOSAL_V1).
+    Only sees alias-safe task/equipment display names and institution timezone; NEVER emits UUIDs or grants.
+    Distinguishes AFFIRMATIVE / NEGATIVE / QUESTION polarity, ALL_REMAINING / SUBSET / UNSPECIFIED scope,
+    STOP_RUN vs CANCEL_APPOINTMENT vs RESCHEDULE, equipment inclusion/exclusion, unknown equipment, weekdays & deadlines.
+    """
+    nfc = unicodedata.normalize("NFC", (utterance or "").strip())
+    out: Dict[str, Any] = {
+        "protocolVersion": "CHANGE_PROPOSAL_V1",
+        "intent": "CLARIFY",
+        "polarity": "AFFIRMATIVE",
+        "scope": "UNSPECIFIED",
+        "targetTaskAliases": [],
+        "requestedEquipmentAliases": [],
+        "excludedEquipmentAliases": [],
+        "unknownEquipmentMentions": [],
+        "dayOffset": None,
+        "weekday": None,
+        "period": None,
+        "latestFinishHm": None,
+        "earliestStartHm": None,
+        "sameDayRequired": False,
+        "clarifications": [],
+        "unsupported": [],
+    }
+
+    if not nfc:
+        out["clarifications"].append("EMPTY_UTTERANCE")
+        return out
+    if len(nfc) > 1024:
+        out["unsupported"].append("INPUT_TOO_LONG")
+        out["clarifications"].append("INPUT_TOO_LONG")
+        return out
+
+    # 1. Out of domain check
+    if any(k in nfc for k in ("开一个新检查", "开检查", "删掉检查", "删除检查", "改医院规则", "帮我诊断")):
+        out["intent"] = "OUT_OF_DOMAIN"
+        return out
+
+    # 2. Explicit STOP_RUN check (never confused with formal appointment cancellation)
+    if any(k in nfc for k in (
+        "停止这次对话", "停止对话", "停止会话", "取消本次操作", "取消这次会话", "取消本次会话",
+        "结束本次助手", "结束本次会话", "不用改了", "停止本次", "算了", "先不办了"
+    )):
+        out["intent"] = "STOP_RUN"
+        return out
+
+    # 3. Question polarity check (never produces executable cancel/reschedule preview!)
+    is_question = (
+        nfc.endswith("?") or nfc.endswith("？")
+        or any(k in nfc for k in ("会怎样", "什么后果", "可以吗", "能吗", "会不会", "释放号源吗", "行吗"))
+    )
+    if is_question:
+        out["polarity"] = "QUESTION"
+        out["intent"] = "QUERY"
+        return out
+
+    # 4. Action-level negation polarity check (e.g. "不要取消预约", "别取消", "先不取消", "不要改约")
+    neg_action = bool(re.search(r"(不要|别|先不|不想|暂不|不打算|不用)\s*(去)?\s*(取消|退约|改约|改期|调整)", nfc))
+    if neg_action:
+        out["polarity"] = "NEGATIVE"
+        out["intent"] = "CLARIFY"
+        out["clarifications"].append("NEGATIVE_ACTION_INTENT")
+        return out
+
+    # 5. Detect cancel vs reschedule vs query
+    has_cancel = any(k in nfc for k in ("取消", "退约", "退掉"))
+    has_resched = any(k in nfc for k in ("改约", "改到", "改期", "调整时间", "换个时间", "推迟", "提前", "重排"))
+    if has_cancel and has_resched:
+        out["intent"] = "CLARIFY"
+        out["clarifications"].append("MIXED_CANCEL_AND_RESCHEDULE")
+        return out
+    if not has_cancel and not has_resched:
+        if any(k in nfc for k in ("查询", "看看", "状态", "详情")):
+            out["intent"] = "QUERY"
+        else:
+            out["intent"] = "CLARIFY"
+            out["clarifications"].append("AMBIGUOUS_INTENT")
+        return out
+
+    out["intent"] = "CANCEL_APPOINTMENT" if has_cancel else "RESCHEDULE"
+
+    # 6. Resolve scope & target task aliases strictly against visible tasks
+    tasks = appointment_ctx.get("tasks", []) or []
+    sched_aliases = [t["alias"] for t in tasks if t.get("status") in ("SCHEDULED", "WAITING")]
+
+    matched_task_aliases: List[str] = []
+    for t in tasks:
+        disp = str(t.get("displayName", ""))
+        if disp and disp in nfc:
+            matched_task_aliases.append(t["alias"])
+
+    # Ordinal / subset markers
+    if "第一项" in nfc and len(tasks) >= 1:
+        matched_task_aliases.append(tasks[0]["alias"])
+    if "第二项" in nfc and len(tasks) >= 2:
+        matched_task_aliases.append(tasks[1]["alias"])
+    if "第三项" in nfc and len(tasks) >= 3:
+        matched_task_aliases.append(tasks[2]["alias"])
+    if "最后一项" in nfc and len(tasks) >= 1:
+        matched_task_aliases.append(tasks[-1]["alias"])
+    if any(k in nfc for k in ("后面两项", "后两项")) and len(tasks) >= 2:
+        matched_task_aliases.extend([t["alias"] for t in tasks[-2:]])
+
+    # Deduplicate preserving order
+    seen_t: List[str] = []
+    for a in matched_task_aliases:
+        if a not in seen_t:
+            seen_t.append(a)
+    out["targetTaskAliases"] = seen_t
+
+    explicit_all = any(k in nfc for k in ("全部", "整单", "整张", "所有", "全部剩余", "所有剩余", "全部五项", "取消预约"))
+    explicit_subset = any(k in nfc for k in ("只取消", "只退", "这一项", "一项", "第一项", "第二项", "第三项", "最后一项", "后面两项", "后两项")) or bool(seen_t)
+
+    if explicit_all and not (has_cancel and explicit_subset):
+        out["scope"] = "ALL_REMAINING"
+        if not seen_t:
+            out["targetTaskAliases"] = list(sched_aliases)
+    elif explicit_subset:
+        out["scope"] = "SUBSET"
+    else:
+        out["scope"] = "UNSPECIFIED"
+
+    # 7. Equipment inclusion, exclusion, and unknown equipment detection
+    equip_list = appointment_ctx.get("equipment", []) or []
+    known_names = {}
+    for eq in equip_list:
+        dname = str(eq.get("displayName", ""))
+        if dname:
+            known_names[dname] = eq["alias"]
+
+    req_eq: List[str] = []
+    excl_eq: List[str] = []
+    for dname, alias in known_names.items():
+        if dname in nfc:
+            if re.search(rf"(不要|不用|排除|避开|别用)\s*{re.escape(dname)}", nfc):
+                excl_eq.append(alias)
+            else:
+                req_eq.append(alias)
+
+    # Detect unknown "<X>设备" mentions not in known_names
+    unknown_eq: List[str] = []
+    for m in re.finditer(r"(?:用|选|换|在)?([甲乙丙丁戊己庚辛壬癸A-Za-z0-9]{1,6}设备)", nfc):
+        mention = m.group(1)
+        if mention not in known_names and not any(k in mention for k in ("该设备", "原设备", "这个设备", "那个设备", "换设备")):
+            if mention not in unknown_eq:
+                unknown_eq.append(mention)
+
+    out["requestedEquipmentAliases"] = req_eq
+    out["excludedEquipmentAliases"] = excl_eq
+    out["unknownEquipmentMentions"] = unknown_eq
+    if unknown_eq:
+        out["clarifications"].append("UNKNOWN_EQUIPMENT")
+
+    # 8. Relative date / weekday / period / deadline / same-day
+    if "大后天" in nfc:
+        out["dayOffset"] = 3
+    elif "后天" in nfc:
+        out["dayOffset"] = 2
+    elif "明天" in nfc:
+        out["dayOffset"] = 1
+    elif "今天" in nfc:
+        out["dayOffset"] = 0
+
+    for wk, num in _WEEKDAY_MAP.items():
+        if wk in nfc:
+            out["weekday"] = num
+            break
+
+    if "下午" in nfc:
+        out["period"] = "AFTERNOON"
+    elif "上午" in nfc:
+        out["period"] = "MORNING"
+
+    m_before = re.search(r"(?:最晚|不晚于)?\s*(\d{1,2})\s*(?:[:：]\s*(\d{2})|点(?:\s*(\d{1,2})\s*分?)?)\s*(?:前|之前|结束|完成)", nfc)
+    if m_before:
+        h = int(m_before.group(1))
+        mi = int(m_before.group(2) or m_before.group(3) or 0)
+        if 0 <= h <= 23 and 0 <= mi <= 59:
+            out["latestFinishHm"] = f"{h:02d}:{mi:02d}"
+
+    if any(k in nfc for k in ("同一天", "当天")):
+        out["sameDayRequired"] = True
+
+    return out

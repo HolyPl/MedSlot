@@ -26,6 +26,7 @@ public final class AgentRunMqPipeline {
 
     public record ConsumeStats(int delivered, int applied, int deduplicated, int ignoredStaleOrPaused) {}
 
+    private final com.medslot.infrastructure.observation.Observation observation;
     private final JdbcTemplate jdbc;
     private final TransactionTemplate txTemplate;
     private final OutboxDeliveryStore deliveryStore;
@@ -35,6 +36,7 @@ public final class AgentRunMqPipeline {
 
     public AgentRunMqPipeline(DataSource dataSource, String topologyPrefix) {
         Objects.requireNonNull(dataSource);
+        this.observation=com.medslot.infrastructure.observation.Observation.forDataSource(dataSource);
         this.jdbc = new JdbcTemplate(dataSource);
         this.txTemplate = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
         this.deliveryStore = new OutboxDeliveryStore(dataSource, 5);
@@ -65,7 +67,7 @@ public final class AgentRunMqPipeline {
                 AMQP.BasicProperties props = new AMQP.BasicProperties.Builder()
                     .contentType("application/json")
                     .deliveryMode(2)
-                    .messageId(item.eventId())
+                    .messageId(item.eventId()).headers(item.traceHeaders())
                     .build();
                 ch.basicPublish(exchangeName, routingKey, true, props, item.envelope().getBytes(StandardCharsets.UTF_8));
                 boolean confirmed = ch.waitForConfirms(5_000L);
@@ -87,6 +89,14 @@ public final class AgentRunMqPipeline {
      * Supports injecting "committed before ACK" crash window (§8.1).
      */
     public ConsumeStats consumeAvailable(Channel ch, int maxMessages, boolean dropAckAfterCommit) throws Exception {
+        return consumeAvailable(ch, maxMessages, dropAckAfterCommit, false);
+    }
+
+    /**
+     * D-M08-05 r2 §11: When {@code onlineOnly=true}, strictly requires {@code scheduleSeq > 0},
+     * {@code r.run_kind = 'READ_ONLY'}, and {@code r.origin_auth_session_ref IS NOT NULL}.
+     */
+    public ConsumeStats consumeAvailable(Channel ch, int maxMessages, boolean dropAckAfterCommit, boolean onlineOnly) throws Exception {
         int delivered = 0, applied = 0, dedup = 0, ignored = 0;
         List<Long> pendingNacks = new ArrayList<>();
         for (int i = 0; i < maxMessages; i++) {
@@ -106,7 +116,13 @@ public final class AgentRunMqPipeline {
             String eventId = env.path("eventId").asText();
             UUID runId = UUID.fromString(env.path("payload").path("runId").asText());
             long scheduleSeq = env.path("payload").path("scheduleSeq").asLong(-1L);
+            if (onlineOnly && scheduleSeq <= 0L) {
+                ignored++;
+                if (!dropAckAfterCommit) ch.basicAck(tag, false); else pendingNacks.add(tag);
+                continue;
+            }
 
+            try(var trace=observation==null?null:observation.event(tenantId,eventId,resp.getProps().getHeaders())){
             String outcome = txTemplate.execute(status -> {
                 int inserted = jdbc.update("""
                     INSERT INTO inbox_event(tenant_id, consumer_id, event_id, envelope)
@@ -116,21 +132,23 @@ public final class AgentRunMqPipeline {
                 if (inserted == 0) {
                     return "DUPLICATE";
                 }
-                // D-M08-02 r2 §12: NEVER pull back due_at (respects retry backoff!).
-                // Verify run head_seq matches scheduleSeq and job is READY & actually due!
+                // D-M08-02 r2 §12 + D-M08-05 r2 §11: NEVER pull back due_at (respects retry backoff!).
+                // Verify run head_seq matches scheduleSeq, run_kind='READ_ONLY', origin_auth_session_ref (if onlineOnly), and job is READY & due!
                 List<Map<String, Object>> rows = jdbc.queryForList("""
-                    SELECT j.state, j.due_at, r.head_seq, clock_timestamp() AS db_now
+                    SELECT j.state, j.due_at, r.head_seq, r.run_kind, r.origin_auth_session_ref, clock_timestamp() AS db_now
                     FROM agent_run_job j
                     JOIN agent_run r ON r.tenant_id = j.tenant_id AND r.id = j.run_id
                     WHERE j.tenant_id = ? AND j.run_id = ?
                     """, tenantId, runId);
                 if (rows.isEmpty()) return "IGNORED";
                 var row = rows.getFirst();
+                if (!"READ_ONLY".equals(row.get("run_kind"))) return "IGNORED";
+                if (onlineOnly && row.get("origin_auth_session_ref") == null) return "IGNORED";
                 String jState = (String) row.get("state");
                 long headSeq = ((Number) row.get("head_seq")).longValue();
                 java.time.Instant dueAt = toInstant(row.get("due_at"));
                 java.time.Instant dbNow = toInstant(row.get("db_now"));
-                boolean seqMatch = scheduleSeq < 0 || headSeq == scheduleSeq;
+                boolean seqMatch = onlineOnly ? (headSeq == scheduleSeq) : (scheduleSeq < 0 || headSeq == scheduleSeq);
                 boolean isDueNow = dueAt == null || !dueAt.isAfter(dbNow);
                 if ("READY".equals(jState) && seqMatch && isDueNow) {
                     return "APPLIED";
@@ -138,6 +156,7 @@ public final class AgentRunMqPipeline {
                 return "IGNORED";
             });
 
+            com.medslot.infrastructure.observation.Observation.emit(com.medslot.infrastructure.observation.Observation.Operation.INBOX,com.medslot.infrastructure.observation.Observation.Stage.RECEIVE,"DUPLICATE".equals(outcome)?com.medslot.infrastructure.observation.Observation.Outcome.DEDUPLICATED:com.medslot.infrastructure.observation.Observation.Outcome.OK,com.medslot.infrastructure.observation.Observation.Reason.NONE,System.nanoTime(),null);
             if ("DUPLICATE".equals(outcome)) dedup++;
             else if ("APPLIED".equals(outcome)) applied++;
             else ignored++;
@@ -146,6 +165,7 @@ public final class AgentRunMqPipeline {
                 ch.basicAck(tag, false);
             } else {
                 pendingNacks.add(tag);
+            }
             }
         }
         for (long tag : pendingNacks) {

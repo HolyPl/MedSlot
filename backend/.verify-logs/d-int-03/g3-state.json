@@ -1,0 +1,19 @@
+{
+  "tag": "7379a8",
+  "patRId": "1fdbdd79-2982-4f33-9931-a34e2283e42e",
+  "patSId": "41a72a19-f481-400d-ae57-7e952a52db15",
+  "declineExamId": "584edd81-4964-4120-beb3-410083ba6513",
+  "declineOfferR": "3f46a8ea-1eff-4009-ae96-9976159fda4e",
+  "declineOfferS": "603637d1-0d3c-4c2b-8667-61b271e8c66f",
+  "declineApptS": "f0ceca1f-6445-45da-84ba-15de62624ecf",
+  "withdrawEntryR": "0449ace7-7c62-46d2-9938-3d61752a0c94",
+  "withdrawStateR": "WITHDRAWN",
+  "withdrawOfferS": "b1e97ae6-07f4-44c2-bac9-4bc5a148e0b0",
+  "changeEntryR": "75279135-6046-4dad-a49b-45ab39d5da7f",
+  "changeApptR": "0733ab2e-85fd-43a9-8fdc-0bf35619f7cd",
+  "changeOfferS": "6a831cc1-f6b6-431e-a1e9-80817950ea6d",
+  "expiryOfferR": "76c584c8-9b3c-47fa-8b4b-9f070a356d6d",
+  "expiryRebookedApptS": "f17ecb15-1c77-4494-8241-00db6243407f",
+  "expiryConsumableId": "968a75c6-3906-4c7e-b1ed-1e4353ed13f5",
+  "changeConsumableId": "4fa01acc-0fba-4e5f-9f5c-396254873149"
+}

@@ -17,6 +17,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles({"identity","dev-openapi"})
+@org.junit.jupiter.api.extension.ExtendWith(com.medslot.server.TestSweeperLifecycleExtension.class)
 class OpenApiIT {
     static final String SCHEMA = "room_eq_" + UUID.randomUUID().toString().replace("-", "");
     static final String PASSWORD = "Synthetic-password-91";
@@ -45,6 +46,40 @@ class OpenApiIT {
         var r=http.getForEntity("/v3/api-docs",com.fasterxml.jackson.databind.JsonNode.class);
         assertEquals(200,r.getStatusCode().value());
         var doc=r.getBody();
+        for(String suffix:List.of("summary","events")){
+            var operation=doc.path("paths").path("/api/tenants/{tenantId}/operations/"+suffix).path("get");
+            assertFalse(operation.path("responses").has("429"));
+            assertTrue(operation.path("responses").path("503").path("description").asText().contains("SOURCE_UNAVAILABLE"));
+            assertEquals("#/components/schemas/TenantOperationError",operation.path("responses").path("400").path("content").path("application/json").path("schema").path("$ref").asText());
+            for(var parameter:operation.path("parameters"))if("cursor".equals(parameter.path("name").asText()))assertEquals(2048,parameter.path("schema").path("maxLength").asInt());
+        }
+        var cooldown=doc.path("paths").path("/api/tenants/{tenantId}/holds").path("post").path("responses").path("429");
+        assertTrue(cooldown.path("description").asText().contains("HOLD_COOLDOWN"));assertTrue(cooldown.path("headers").has("Retry-After"));
+        assertTrue(doc.path("components").path("schemas").path("BookingErrorResponse").path("properties").has("retryAt"));
+        var overload=doc.path("paths").path("/api/tenants/{tenantId}/exam-orders/{orderId}/plans").path("post").path("responses");
+        for(String streamPath:java.util.List.of("/api/tenants/{tenantId}/exam-orders/{orderId}/plan-progress/{progressId}/events","/api/tenants/{tenantId}/incidents/{incidentId}/recovery-plans/{jobId}/events")){
+            var responses=doc.path("paths").path(streamPath).path("get").path("responses");assertTrue(responses.path("429").path("headers").has("Retry-After"));assertTrue(responses.path("503").path("description").asText().contains("ADMISSION_CAPACITY"));
+        }
+        assertTrue(overload.path("429").path("headers").has("Retry-After"));assertTrue(overload.path("503").path("description").asText().contains("COMPUTE_BUSY"));
+
+        assertEquals(101,doc.path("paths").size());
+        var notice=doc.path("paths").path("/api/tenants/{tenantId}/notifications").path("get");
+        var read=doc.path("paths").path("/api/tenants/{tenantId}/notifications/{id}/read").path("put");
+        assertFalse(notice.path("security").isEmpty());assertFalse(read.path("security").isEmpty());
+        assertFalse(read.has("requestBody"));
+        for(var parameter:notice.path("parameters"))if("limit".equals(parameter.path("name").asText()))assertEquals(50,parameter.path("schema").path("maximum").asInt());
+        for(String code:List.of("400","404","503"))assertTrue(notice.path("responses").path(code).path("content").path("application/json").path("schema").path("$ref").asText().endsWith("/PatientNoticeError"));
+        for(String code:List.of("200","400","401","403","404","503")) {assertTrue(notice.path("responses").has(code));assertTrue(read.path("responses").has(code));}
+        assertEquals("string",doc.path("components").path("schemas").path("PatientNoticeItem").path("properties").path("objectVersion").path("type").asText());
+        assertTrue(doc.path("components").path("schemas").path("PatientNoticePage").path("properties").has("unreadCount"));
+        var retry=doc.path("paths").path("/api/tenants/{tenantId}/notification-jobs/{jobRef}/retry").path("post");
+        var retrySchema=retry.path("requestBody").path("content").path("application/json").path("schema");
+        assertTrue(retrySchema.path("$ref").asText().endsWith("/NotificationRetryRequest"));
+        assertEquals("string",doc.path("components").path("schemas").path("NotificationRetryRequest").path("properties").path("expectedFence").path("type").asText());
+        for(String code:List.of("200","202","400","401","403","404","409","503"))assertTrue(retry.path("responses").has(code));
+        var progress=doc.path("paths").path("/api/tenants/{tenantId}/exam-orders/{orderId}/plan-progress/{progressId}/events").path("get");
+        assertTrue(progress.path("responses").path("200").path("content").has("text/event-stream"));assertTrue(progress.path("responses").has("204"));assertTrue(progress.path("responses").has("429"));
+        assertTrue(progress.path("description").asText().contains("PATIENT"));assertFalse(retry.path("security").isEmpty());
         var accounts=doc.path("paths").path("/api/tenants/{tenantId}/accounts").path("get");
         assertEquals("分页查询本机构全部账号",accounts.path("summary").asText());
         assertTrue(accounts.path("description").asText().contains("仅ADMIN"));

@@ -1,0 +1,33 @@
+{
+  "batch": "D-INT-05 r1",
+  "dbName": "ms_int_20261229_int01",
+  "schema": "medslot",
+  "serverPid1": 11612,
+  "serverPid2": 21040,
+  "sourceChanged": false,
+  "deepSeekCalled": false,
+  "p5Id": "178d72fa-b727-4db1-9768-a357c4598651",
+  "q5Id": "2803eb96-9b74-4e6b-8a97-39cd0988b2a9",
+  "prefRankRunId": "cffdf231-280b-4141-89a2-74cc8ad8ab29",
+  "prefHardRunId": "c5f56e34-6c0c-4d78-a44e-c93c8d1e1a20",
+  "negRunId": "5aaab0a9-2938-49a3-9562-09943b7b59cc",
+  "ctrlRunId": "fdb2523b-299b-424d-b1e1-d30cfb694c5d",
+  "injRunId": "d7a4aad2-0bac-42eb-9e4e-e439a66d01fe",
+  "bookingExecId": "24527811-0659-4abf-8497-9f801a532cbb",
+  "bookingApptId": "154b134b-1ece-431c-9935-61c7a204032d",
+  "bookingHoldId": "171a33a3-c775-45d9-a2f3-d4fdf6c20d4d",
+  "raceQApptId": "c1ebe3da-86b8-42f1-b177-03aa40b8c279",
+  "raceExecId": "776eb46a-8023-4fe8-af89-6fba40188bf5",
+  "multiApptId": "fa7d3328-3e50-4877-86a2-f0af0fabfc8c",
+  "changeApptId": "c6482e1e-1e8a-4636-aa6a-5d11a695920c",
+  "changeRejectExecId": "cb08e89e-50d1-4f1d-87c1-f772b611ca2d",
+  "changeReschedExecId": "818ee8a7-1382-4c69-a75b-98eeaf15ffb8",
+  "changeCancelExecId": "74e1a27a-c34a-405d-b042-189a039dd603",
+  "logs": [
+    "backend/.verify-logs/d-int-05/01-g1-g2.log",
+    "backend/.verify-logs/d-int-05/01b-g1-g2-pg-audit.log",
+    "backend/.verify-logs/d-int-05/02-g3-g4.log",
+    "backend/.verify-logs/d-int-05/02b-restart-recover.log",
+    "backend/.verify-logs/d-int-05/02c-g3-g4-pg-audit.log"
+  ]
+}

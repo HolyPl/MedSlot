@@ -1,0 +1,21 @@
+{
+  "tag": "8365f4",
+  "day": "2027-01-04",
+  "unit": {
+    "examId": "81b77ef8-6e1f-44db-aa37-7b5127e39f49",
+    "equipmentId": "2db1ba7d-30ac-49d9-abe3-e85db34439e3",
+    "equipmentName": "\u4e13\u5c5e\u4eea\u753a\u7535\u7538\u7537",
+    "roomId": "0e3a5ccf-c4bb-4d3a-9774-ac2a7ee50e4d",
+    "staffResId": "68aaf90d-5655-4619-9617-08f04fe37851",
+    "day": "2027-01-04"
+  },
+  "p5Id": "178d72fa-b727-4db1-9768-a357c4598651",
+  "q5Id": "2803eb96-9b74-4e6b-8a97-39cd0988b2a9",
+  "prefRankRunId": "cffdf231-280b-4141-89a2-74cc8ad8ab29",
+  "prefHardRunId": "c5f56e34-6c0c-4d78-a44e-c93c8d1e1a20",
+  "negRunId": "5aaab0a9-2938-49a3-9562-09943b7b59cc",
+  "negRunPhase": "TRIAL_READY",
+  "ctrlRunId": "fdb2523b-299b-424d-b1e1-d30cfb694c5d",
+  "injRunId": "d7a4aad2-0bac-42eb-9e4e-e439a66d01fe",
+  "orderId": "04c30fa3-1677-48fd-b196-3fe2e0a68ad5"
+}

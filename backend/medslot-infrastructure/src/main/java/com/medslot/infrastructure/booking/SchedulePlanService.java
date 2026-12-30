@@ -236,6 +236,17 @@ public final class SchedulePlanService {
         JdbcTemplate txJdbc, IdentityService.Self self, Actor patientActor,
         UUID tenantId, UUID orderId, long expectedRevision, PreparedPlansBatch batch
     ) {
+        return persistPreparedPlansInTx(txJdbc, self, patientActor, tenantId, orderId, expectedRevision, batch, null);
+    }
+
+    /**
+     * D-M08-06 §4: Persists formal plans either for ordinary BOOKING ({@code agentRunId == null})
+     * or strictly isolated AGENT execution ({@code agentRunId != null}, {@code purpose = 'AGENT'}).
+     */
+    public GeneratePlansResult persistPreparedPlansInTx(
+        JdbcTemplate txJdbc, IdentityService.Self self, Actor patientActor,
+        UUID tenantId, UUID orderId, long expectedRevision, PreparedPlansBatch batch, UUID agentRunId
+    ) {
         if (batch.nonFeasibleResult() != null) return batch.nonFeasibleResult();
         SolveFacadeResult solved = batch.solved();
         UUID groupId = UUID.randomUUID();
@@ -262,11 +273,20 @@ public final class SchedulePlanService {
             throw new HoldException(ErrorCode.PLAN_EXPIRED, "snapshot already exceeded 300s plan TTL before registration");
         }
 
-        txJdbc.update("""
-            UPDATE schedule_plan
-            SET state = 'SUPERSEDED'
-            WHERE tenant_id = ? AND order_id = ? AND state = 'VERIFIED' AND purpose = 'BOOKING'
-            """, tenantId, orderId);
+        String purpose = agentRunId != null ? "AGENT" : "BOOKING";
+        if (agentRunId != null) {
+            txJdbc.update("""
+                UPDATE schedule_plan
+                SET state = 'SUPERSEDED'
+                WHERE tenant_id = ? AND order_id = ? AND state = 'VERIFIED' AND purpose = 'AGENT' AND agent_run_id = ?
+                """, tenantId, orderId, agentRunId);
+        } else {
+            txJdbc.update("""
+                UPDATE schedule_plan
+                SET state = 'SUPERSEDED'
+                WHERE tenant_id = ? AND order_id = ? AND state = 'VERIFIED' AND purpose = 'BOOKING'
+                """, tenantId, orderId);
+        }
 
         var nowOdt = OffsetDateTime.ofInstant(dbNow, ZoneOffset.UTC);
         var expOdt = OffsetDateTime.ofInstant(planExpiresAt, ZoneOffset.UTC);
@@ -277,12 +297,13 @@ public final class SchedulePlanService {
                 INSERT INTO schedule_plan(
                     tenant_id, id, owner_principal_id, patient_id, order_id, order_revision,
                     group_id, rank, plan_digest, format_version, canonical_plan, constraints,
-                    snapshot_digest, domain_id, created_at, expires_at, state, selected_hold_id)
-                VALUES (?,?,?,?,?,?,?,?,?,3,?::jsonb,?::jsonb,?,?,?,?,'VERIFIED',NULL)
+                    snapshot_digest, domain_id, created_at, expires_at, state, selected_hold_id,
+                    purpose, agent_run_id)
+                VALUES (?,?,?,?,?,?,?,?,?,3,?::jsonb,?::jsonb,?,?,?,?,'VERIFIED',NULL,?,?)
                 """,
                 tenantId, p.tcp().planId(), self.principalId(), self.patientId(), orderId, expectedRevision,
                 groupId, p.vc().rank(), p.planDigest(), p.canonicalJson(), batch.constraintsJson(),
-                solved.snapshotDigest(), solved.domainId(), nowOdt, expOdt);
+                solved.snapshotDigest(), solved.domainId(), nowOdt, expOdt, purpose, agentRunId);
 
             views.add(toCandidateView(p.vc(), p.tcp(), p.planDigest(), planExpiresAt));
         }
@@ -327,7 +348,9 @@ public final class SchedulePlanService {
         }
         // Lazy cleanup of expired-but-unreleased holds belonging to this patient before creating a new hold (§4)
         lazyReleaseExpiredHoldsForPrincipal(tenantId, patientActor.id());
-        return holdService.createHold(patientActor, tenantId, command, faultHook);
+        var result=holdService.createHold(patientActor,tenantId,command,faultHook);
+        if(result.replayed())com.medslot.infrastructure.observation.Observation.emit(com.medslot.infrastructure.observation.Observation.Operation.BOOKING,com.medslot.infrastructure.observation.Observation.Stage.RESULT,com.medslot.infrastructure.observation.Observation.Outcome.REPLAY,com.medslot.infrastructure.observation.Observation.Reason.NONE,System.nanoTime(),null);
+        return result;
     }
 
     public Optional<HoldDetail> getHold(Actor patientActor, UUID tenantId, UUID holdId) {
@@ -335,7 +358,9 @@ public final class SchedulePlanService {
     }
 
     public ConfirmResult confirmHold(Actor patientActor, UUID tenantId, ConfirmCommand command) {
-        return confirmService.confirm(patientActor, tenantId, command);
+        var result=confirmService.confirm(patientActor,tenantId,command);
+        if(result.replayed())com.medslot.infrastructure.observation.Observation.emit(com.medslot.infrastructure.observation.Observation.Operation.BOOKING,com.medslot.infrastructure.observation.Observation.Stage.RESULT,com.medslot.infrastructure.observation.Observation.Outcome.REPLAY,com.medslot.infrastructure.observation.Observation.Reason.NONE,System.nanoTime(),null);
+        return result;
     }
 
     public ConfirmResult confirmHold(Actor patientActor, UUID tenantId, ConfirmCommand command, ConfirmHook hook) {

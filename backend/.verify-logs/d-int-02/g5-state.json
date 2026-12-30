@@ -1,0 +1,133 @@
+{
+  "consumableId": "7656342d-4ce3-40b1-a587-186e17ec4b56",
+  "day5": "2027-01-04",
+  "winStart": "2027-01-04T00:00:00Z",
+  "winEnd": "2027-01-04T10:00:00Z",
+  "orderRank2Id": "b23f4cba-7947-463d-b1ae-ecbfd18641e2",
+  "orderTimeoutId": "b8579f12-36b8-4614-9094-47ccd20bc027",
+  "rank2PlanId": "6c3da8ec-591d-4739-ae04-0c48a96ab8dc",
+  "rank2PlanDigest": "f5fe32920535bf0939b5e81de75c29244ab8d0e683ba5570522917e4bd0dca62",
+  "rank2AppointmentId": "4a3bb545-12dd-4a9a-adca-8d9ac1b74b58",
+  "rank2Items": [
+    {
+      "itemId": "23847f7c-e5c7-4e03-afea-46a4a73c72b3",
+      "combinationId": "ca424525-c197-455a-b9b4-d3c1f458f250",
+      "serviceStart": "2027-01-04T03:00:00Z",
+      "serviceEnd": "2027-01-04T03:10:00Z",
+      "resources": [
+        {
+          "resourceKind": "EQUIPMENT",
+          "resourceId": "90bedd38-0c83-44ce-b38b-8bac0d476b05",
+          "unitId": "90bedd38-0c83-44ce-b38b-8bac0d476b05"
+        },
+        {
+          "resourceKind": "ROOM",
+          "resourceId": "12d76c57-fb10-4a75-8494-231aadd8c1f9",
+          "unitId": "12d76c57-fb10-4a75-8494-231aadd8c1f9"
+        },
+        {
+          "resourceKind": "STAFF",
+          "resourceId": "eb1b58e6-b76c-41b8-9337-0f0868a91715",
+          "unitId": "eb1b58e6-b76c-41b8-9337-0f0868a91715"
+        }
+      ],
+      "substitutions": []
+    },
+    {
+      "itemId": "40ca4137-e26d-43b1-b6a7-c4c06c8b1fac",
+      "combinationId": "82a31b9a-642d-4b46-a075-f794fd2268b6",
+      "serviceStart": "2027-01-04T01:10:00Z",
+      "serviceEnd": "2027-01-04T01:20:00Z",
+      "resources": [
+        {
+          "resourceKind": "EQUIPMENT",
+          "resourceId": "41c47602-c700-4980-b1f2-e6d2a850d250",
+          "unitId": "41c47602-c700-4980-b1f2-e6d2a850d250"
+        },
+        {
+          "resourceKind": "ROOM",
+          "resourceId": "0b7477e8-9f7b-46cc-981d-defe284abd4b",
+          "unitId": "0b7477e8-9f7b-46cc-981d-defe284abd4b"
+        },
+        {
+          "resourceKind": "STAFF",
+          "resourceId": "2b1df972-ebfb-4694-aa76-9736d36e69b0",
+          "unitId": "2b1df972-ebfb-4694-aa76-9736d36e69b0"
+        }
+      ],
+      "substitutions": []
+    },
+    {
+      "itemId": "97c007a2-c45b-4e10-baf1-6d9e60c82e54",
+      "combinationId": "ee81bc15-799c-48a4-b73a-646fd589e144",
+      "serviceStart": "2027-01-04T00:00:00Z",
+      "serviceEnd": "2027-01-04T00:10:00Z",
+      "resources": [
+        {
+          "resourceKind": "EQUIPMENT",
+          "resourceId": "90bedd38-0c83-44ce-b38b-8bac0d476b05",
+          "unitId": "90bedd38-0c83-44ce-b38b-8bac0d476b05"
+        },
+        {
+          "resourceKind": "ROOM",
+          "resourceId": "12d76c57-fb10-4a75-8494-231aadd8c1f9",
+          "unitId": "12d76c57-fb10-4a75-8494-231aadd8c1f9"
+        },
+        {
+          "resourceKind": "STAFF",
+          "resourceId": "eb1b58e6-b76c-41b8-9337-0f0868a91715",
+          "unitId": "eb1b58e6-b76c-41b8-9337-0f0868a91715"
+        }
+      ],
+      "substitutions": []
+    },
+    {
+      "itemId": "c7b9ab84-1dc4-40f7-92fb-7bf9cd6c6dae",
+      "combinationId": "88090877-a846-416f-9ebb-24f5d65350f7",
+      "serviceStart": "2027-01-04T02:20:00Z",
+      "serviceEnd": "2027-01-04T02:30:00Z",
+      "resources": [
+        {
+          "resourceKind": "EQUIPMENT",
+          "resourceId": "41c47602-c700-4980-b1f2-e6d2a850d250",
+          "unitId": "41c47602-c700-4980-b1f2-e6d2a850d250"
+        },
+        {
+          "resourceKind": "ROOM",
+          "resourceId": "0b7477e8-9f7b-46cc-981d-defe284abd4b",
+          "unitId": "0b7477e8-9f7b-46cc-981d-defe284abd4b"
+        },
+        {
+          "resourceKind": "STAFF",
+          "resourceId": "2b1df972-ebfb-4694-aa76-9736d36e69b0",
+          "unitId": "2b1df972-ebfb-4694-aa76-9736d36e69b0"
+        }
+      ],
+      "substitutions": []
+    },
+    {
+      "itemId": "f284d256-16f3-4944-993e-0c83b80aaf98",
+      "combinationId": "29172a6c-d957-45a5-a0fd-1cf07897b5aa",
+      "serviceStart": "2027-01-04T00:11:00Z",
+      "serviceEnd": "2027-01-04T00:21:00Z",
+      "resources": [
+        {
+          "resourceKind": "EQUIPMENT",
+          "resourceId": "c9eac3a8-0ace-4507-920c-1ab833d43cd5",
+          "unitId": "c9eac3a8-0ace-4507-920c-1ab833d43cd5"
+        },
+        {
+          "resourceKind": "ROOM",
+          "resourceId": "77a536ca-6d10-42b1-9f77-17c5ad04aaed",
+          "unitId": "77a536ca-6d10-42b1-9f77-17c5ad04aaed"
+        },
+        {
+          "resourceKind": "STAFF",
+          "resourceId": "aa6f97ef-c51c-47ee-b3d1-b4294496ae09",
+          "unitId": "aa6f97ef-c51c-47ee-b3d1-b4294496ae09"
+        }
+      ],
+      "substitutions": []
+    }
+  ]
+}

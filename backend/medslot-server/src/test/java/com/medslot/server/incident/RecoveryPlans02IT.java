@@ -67,6 +67,7 @@ class RecoveryPlans02IT {
     @Autowired IncidentRecoveryAnalyzer analyzer;
     @Autowired RecoveryPlanService recoveryPlanService;
     @Autowired InternalFulfillmentService fulfillmentService;
+    @org.springframework.boot.test.web.server.LocalServerPort int port;
 
     private JdbcTemplate db;
 
@@ -381,6 +382,57 @@ class RecoveryPlans02IT {
     // =========================================================================
     // Helpers
     // =========================================================================
+    @Test void recoveryProgressRealClaimTakeoverAndReplayWithoutSolverMatrix() throws Exception {
+        var e=setupEnv("progress");
+        Instant base=Instant.now().plusSeconds(3600).truncatedTo(ChronoUnit.MINUTES);
+        UUID order=UUID.randomUUID();identity.createExamOrder(e.admin(),e.tid(),order,e.patA(),List.of(new OrderItemInput(UUID.randomUUID(),e.ex1(),List.of())));
+        UUID appt=planHoldConfirm(e.tid(),order,e.tokPatA(),base,base.plusSeconds(3600));
+        UUID task=db.queryForObject("SELECT id FROM exam_task WHERE tenant_id=? AND appointment_id=?",UUID.class,e.tid(),appt);
+        fulfillmentService.checkIn(identity.authenticate(e.tokPatA()),e.tid(),new TaskCommand(task,1,UUID.randomUUID()));
+        var report=postJson("/api/tenants/"+e.tid()+"/incidents",e.tokOp1(),UUID.randomUUID().toString(),Map.of("kind","EQUIPMENT_FAILURE","resourceKind","EQUIPMENT","resourceId",e.eq1().toString(),"effectiveFrom",base.minusSeconds(60).toString(),"reason","progress frozen-task fixture"));
+        assertEquals(201,report.getStatusCode().value());UUID incident=UUID.fromString(report.getBody().path("incidentId").asText());
+        assertEquals(1,analyzer.runOneTick().completed());
+        UUID job=db.queryForObject("SELECT id FROM recovery_solve_job WHERE tenant_id=?",UUID.class,e.tid());
+        String path="/api/tenants/"+e.tid()+"/incidents/"+incident+"/recovery-plans/"+job+"/events";
+        var entered=new java.util.concurrent.CountDownLatch(1);var release=new java.util.concurrent.CountDownLatch(1);
+        try(var client=java.net.http.HttpClient.newHttpClient();var pool=java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var old=pool.submit(()->recoveryPlanService.runOneSolveTick((point,t,j,f)->{
+                if(point==SolveFaultPoint.AFTER_CLAIM){assertFalse(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive());entered.countDown();try{assertTrue(release.await(20,java.util.concurrent.TimeUnit.SECONDS));}catch(InterruptedException x){throw new IllegalStateException(x);}}
+            },null));
+            assertTrue(entered.await(15,java.util.concurrent.TimeUnit.SECONDS));
+            long firstFence=db.queryForObject("SELECT fence FROM recovery_solve_job WHERE tenant_id=? AND id=?",Long.class,e.tid(),job);
+            var request=java.net.http.HttpRequest.newBuilder(java.net.URI.create("http://127.0.0.1:"+port+path)).header("Authorization","Bearer "+e.tokOp1()).GET().build();
+            try(var body=client.send(request,java.net.http.HttpResponse.BodyHandlers.ofInputStream()).body()) {
+                String snapshot=pool.submit(()->progressFrame(body)).get(5,java.util.concurrent.TimeUnit.SECONDS);
+                assertTrue(snapshot.contains("RUNNING"));assertTrue(snapshot.contains("RECOVERY/"+job+"/2"));assertFalse(snapshot.contains("patient"));
+            }
+            for(String token:List.of(e.tokOpDept2(),e.tokPatA(),e.tokAdmin())) {
+                var deniedRequest=java.net.http.HttpRequest.newBuilder(java.net.URI.create("http://127.0.0.1:"+port+path)).header("Authorization","Bearer "+token).GET().build();
+                assertEquals(403,client.send(deniedRequest,java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode());
+            }
+            db.update("UPDATE recovery_solve_job SET lease_until=clock_timestamp()-interval '1 second' WHERE tenant_id=? AND id=?",e.tid(),job);
+            var latest=recoveryPlanService.runOneSolveTick();assertEquals(1,latest.manualRequired());
+            assertEquals(firstFence+1,db.queryForObject("SELECT fence FROM recovery_solve_job WHERE tenant_id=? AND id=?",Long.class,e.tid(),job));
+            long head=db.queryForObject("SELECT head_seq FROM solve_progress WHERE tenant_id=? AND stream_id=?",Long.class,e.tid(),job);
+            assertEquals(4,head);release.countDown();old.get(15,java.util.concurrent.TimeUnit.SECONDS);
+            assertEquals(head,db.queryForObject("SELECT head_seq FROM solve_progress WHERE tenant_id=? AND stream_id=?",Long.class,e.tid(),job));
+            assertEquals("MANUAL_REQUIRED",db.queryForObject("SELECT state FROM recovery_solve_job WHERE tenant_id=? AND id=?",String.class,e.tid(),job));
+            assertEquals(200,getJson("/api/tenants/"+e.tid()+"/incidents/"+incident+"/recovery-plans/"+job,e.tokOp1()).getStatusCode().value());
+            var replayRequest=java.net.http.HttpRequest.newBuilder(java.net.URI.create("http://127.0.0.1:"+port+path)).header("Authorization","Bearer "+e.tokOp1()).header("Last-Event-ID","RECOVERY/"+job+"/2").GET().build();
+            var replay=client.send(replayRequest,java.net.http.HttpResponse.BodyHandlers.ofString());assertEquals(200,replay.statusCode());
+            assertTrue(replay.body().contains("TAKEOVER"));assertTrue(replay.body().contains("MANUAL_REQUIRED"));assertFalse(replay.body().contains("assignments"));assertFalse(replay.body().contains("patientId"));
+            var endRequest=java.net.http.HttpRequest.newBuilder(java.net.URI.create("http://127.0.0.1:"+port+path)).header("Authorization","Bearer "+e.tokOp1()).header("Last-Event-ID","RECOVERY/"+job+"/"+head).GET().build();
+            assertEquals(204,client.send(endRequest,java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode());
+            UUID group=db.queryForObject("SELECT group_id FROM recovery_solve_job WHERE tenant_id=? AND id=?",UUID.class,e.tid(),job);db.update("UPDATE incident_group SET generation=generation+1 WHERE tenant_id=? AND id=?",e.tid(),group);
+            var stale=client.send(request,java.net.http.HttpResponse.BodyHandlers.ofString());assertTrue(stale.body().contains("REQUERY_REQUIRED"));assertTrue(stale.body().contains("STALE"));
+            assertEquals(1,db.queryForObject("SELECT count(*) FROM appointment WHERE tenant_id=?",Integer.class,e.tid()));
+            System.out.println("D0902_RECOVERY_JOB_TRIGGER_REAL_RUNNING_TAKEOVER_REPLAY_FENCE_SCOPE_STALE_PASS");
+        } finally {release.countDown();}
+    }
+    private static String progressFrame(java.io.InputStream body)throws Exception {
+        var s=new StringBuilder();int previous=-1;while(s.length()<65536){int ch=body.read();if(ch<0)break;s.append((char)ch);if(ch=='\n'&&previous=='\n')break;previous=ch;}return s.toString();
+    }
+
     private record Env(UUID tid, UUID dept1, UUID dept2, Actor admin, String tokAdmin,
                        String tokOp1, String tokOp1b, String tokOpDept2,
                        UUID patA, String tokPatA, UUID patB, String tokPatB,

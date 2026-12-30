@@ -1,0 +1,17 @@
+{
+  "consumableId": "9b54dd99-633d-44e4-a20a-23aab052c4eb",
+  "dagOrderId": "ccd52cbc-6dbe-4e1d-aefd-133c4ac20c59",
+  "dagAppointmentId": "b71385d6-52f0-4082-8770-bae8988dad88",
+  "dagItemAId": "2e9e4ea2-183a-46b2-a304-833de7365ec5",
+  "dagItemBId": "32cb5d3d-bcba-4503-8c58-a0b650f3bcd7",
+  "dagExamAId": "917d72ee-d020-44cb-b84d-9b9c2fe75969",
+  "dagExamBId": "870e57f5-b5c3-4572-82dc-efbb1d9f44d9",
+  "dagDay1": "2027-01-02",
+  "dagDay2": "2027-01-03",
+  "progressId": "3e2e4ad3-19cf-4b10-8975-7c3c50f1ffb0",
+  "expiredHoldId": "68a94a5b-03d3-4379-9d5e-c6e87e2950ad",
+  "raceWinner": "Q",
+  "unitCEq": "b4f38fe8-d790-4972-8015-eeda26d25990",
+  "unitCRm": "d1b0fef9-955a-4e05-a92c-6bb588bf571a",
+  "unitCSr": "f8cfd5e6-5257-47d0-bea7-e055fcf55701"
+}

@@ -73,7 +73,7 @@ public final class AgentRunStateMachine {
         int maxNoProgress, int consecutiveNoProgress
     ) {
         public static RunBudget defaults() {
-            return new RunBudget(6, 0, 8, 0, 2, 0, 3, 0, 24, 0, 8_000L, 0L, 2, 0);
+            return new RunBudget(6, 0, 12, 0, 2, 0, 3, 0, 24, 0, 8_000L, 0L, 2, 0);
         }
 
         public boolean isExhausted() {

@@ -309,7 +309,7 @@ class AgentChange04E2EIT {
     }
 
     // =========================================================================
-    // E2E-3: 8×10 Fault Windows (CANCEL 4×10 + RESCHEDULE 4×10, incl. 20 REAL Child JVM halt(99) + New PID Reconcile!)
+    // E2E-3: 10×10 Fault Windows (CANCEL 5×10 + RESCHEDULE 5×10, incl. 20 REAL Child JVM halt(99) + AFTER_T2 response lost!)
     // =========================================================================
 
     @Test
@@ -319,17 +319,19 @@ class AgentChange04E2EIT {
         Instant winS = ZonedDateTime.of(targetDay, LocalTime.of(8, 0), SHANGHAI).toInstant();
         Instant winE = ZonedDateTime.of(targetDay, LocalTime.of(18, 0), SHANGHAI).toInstant();
 
-        // CANCEL 4×10
+        // CANCEL 5×10
         runFaultWindow(env, "FC1_CANCEL_AFTER_T1", true, ChangeExecFaultPoint.AFTER_T1, false, winS, winE);
         runFaultWindow(env, "FC2_CANCEL_BEFORE_TB_COMMIT", true, ChangeExecFaultPoint.BEFORE_TB_COMMIT, false, winS, winE);
         runFaultWindow(env, "FC3_CANCEL_CHILD_JVM_HALT_AFTER_TB", true, ChangeExecFaultPoint.AFTER_TB_BEFORE_T2, true, winS, winE);
         runFaultWindow(env, "FC4_CANCEL_BEFORE_T2_COMMIT", true, ChangeExecFaultPoint.BEFORE_T2_FINAL_COMMIT, false, winS, winE);
+        runFaultWindow(env, "FC5_CANCEL_AFTER_T2_RESPONSE_LOST", true, ChangeExecFaultPoint.AFTER_T2, false, winS, winE);
 
-        // RESCHEDULE 4×10
+        // RESCHEDULE 5×10
         runFaultWindow(env, "FR1_RESCHED_AFTER_T1", false, ChangeExecFaultPoint.AFTER_T1, false, winS, winE);
         runFaultWindow(env, "FR2_RESCHED_BEFORE_TB_COMMIT", false, ChangeExecFaultPoint.BEFORE_TB_COMMIT, false, winS, winE);
         runFaultWindow(env, "FR3_RESCHED_CHILD_JVM_HALT_AFTER_TB", false, ChangeExecFaultPoint.AFTER_TB_BEFORE_T2, true, winS, winE);
         runFaultWindow(env, "FR4_RESCHED_BEFORE_T2_COMMIT", false, ChangeExecFaultPoint.BEFORE_T2_FINAL_COMMIT, false, winS, winE);
+        runFaultWindow(env, "FR5_RESCHED_AFTER_T2_RESPONSE_LOST", false, ChangeExecFaultPoint.AFTER_T2, false, winS, winE);
     }
 
     private void runFaultWindow(

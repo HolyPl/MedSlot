@@ -70,6 +70,8 @@ public final class AgentBookingExecutionService {
         .configure(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS, true);
 
     public enum ExecFaultPoint {
+        BEFORE_AUTHORIZATION,
+        AFTER_AUTHORIZATION,
         AFTER_T1,
         BEFORE_TB_COMMIT,
         AFTER_TB_BEFORE_T2,
@@ -257,6 +259,35 @@ public final class AgentBookingExecutionService {
         Actor actor, UUID tenantId, UUID sourceReadOnlyRunId, String commandId,
         Instant windowStart, Instant windowEnd, RoutingMode routingMode
     ) {
+        return prepareBookingInternal(actor, tenantId, sourceReadOnlyRunId, commandId, windowStart, windowEnd, routingMode, false, () -> {}, r -> {});
+    }
+
+    /**
+     * D-M08-06 §4: Online patient-execution formal booking preparation.
+     * Binds {@code origin_auth_session_ref} on the execution Run and persists formal plans with
+     * {@code purpose='AGENT'} and {@code agent_run_id = execRunId} (strictly isolated from ordinary Hold).
+     */
+    public PreparedBookingResult prepareOnlineAgentBooking(
+        Actor actor, UUID tenantId, UUID sourceReadOnlyRunId, String commandId,
+        Instant windowStart, Instant windowEnd, RoutingMode routingMode
+    ) {
+        return prepareBookingInternal(actor, tenantId, sourceReadOnlyRunId, commandId, windowStart, windowEnd, routingMode, true, () -> {}, r -> {});
+    }
+
+    PreparedBookingResult prepareOnlineAgentBooking(
+        Actor actor, UUID tenantId, UUID sourceReadOnlyRunId, String commandId,
+        Instant windowStart, Instant windowEnd, RoutingMode routingMode,
+        Runnable commandGuard, java.util.function.Consumer<PreparedBookingResult> commandResult
+    ) {
+        return prepareBookingInternal(actor, tenantId, sourceReadOnlyRunId, commandId, windowStart, windowEnd,
+            routingMode, true, commandGuard, commandResult);
+    }
+
+    private PreparedBookingResult prepareBookingInternal(
+        Actor actor, UUID tenantId, UUID sourceReadOnlyRunId, String commandId,
+        Instant windowStart, Instant windowEnd, RoutingMode routingMode, boolean onlineAgentMode,
+        Runnable commandGuard, java.util.function.Consumer<PreparedBookingResult> commandResult
+    ) {
         requireNonNull(actor, "actor");
         requireNonNull(tenantId, "tenantId");
         requireNonNull(sourceReadOnlyRunId, "sourceReadOnlyRunId");
@@ -308,7 +339,11 @@ public final class AgentBookingExecutionService {
         Optional<PreparedBookingResult> preReplay = findExistingPrepareReceiptInTx(
             jdbc, tenantId, selfPre.principalId(), sourceReadOnlyRunId, commandId, reqDigest);
         if (preReplay.isPresent()) {
-            return preReplay.get();
+            return identity.withPatientHoldTransaction(actor, tenantId, ctx -> {
+                commandGuard.run();
+                commandResult.accept(preReplay.get());
+                return preReplay.get();
+            });
         }
 
         // 4. Solve OUTSIDE any write lock using the losslessly projected PatientConstraintInput!
@@ -342,6 +377,7 @@ public final class AgentBookingExecutionService {
             return identity.withPatientHoldTransaction(actor, tenantId, ctx -> {
                 JdbcTemplate txJdbc = ctx.jdbc();
                 Self self = ctx.identity();
+                commandGuard.run();
 
                 VerifiedTrialReadySource lockedSrc = verifySourceReadOnlyRun(txJdbc, tenantId, self, sourceReadOnlyRunId);
                 if (!lockedSrc.headDigest().equals(src.headDigest()) || lockedSrc.orderRevision() != src.orderRevision()) {
@@ -352,33 +388,60 @@ public final class AgentBookingExecutionService {
                 Optional<PreparedBookingResult> inTxReplay = findExistingPrepareReceiptInTx(
                     txJdbc, tenantId, self.principalId(), sourceReadOnlyRunId, commandId, reqDigest);
                 if (inTxReplay.isPresent()) {
+                    commandResult.accept(inTxReplay.get());
                     return inTxReplay.get();
                 }
-
-                GeneratePlansResult gen = schedulePlanService.persistPreparedPlansInTx(
-                    txJdbc, self, actor, tenantId, lockedSrc.orderId(), lockedSrc.orderRevision(), batch);
 
                 UUID execRunId = UUID.randomUUID();
                 TrustedContextKey k = new TrustedContextKey(tenantId, self.principalId(), self.patientId(), lockedSrc.sessionId(), execRunId);
                 String actionId = "prepare:" + commandId;
                 String opKey = AgentBookingAuthStateMachine.computeWriteOperationKeyV1(k, ActionType.PREPARE_BOOKING, actionId);
-                String plansDigest = computePreparedPlansDigest(gen.groupId(), gen.plans());
                 Instant dbNow = dbNow(txJdbc);
-                Instant prepExp = gen.plans().stream().map(PlanCandidateView::expiresAt).min(Instant::compareTo).orElse(dbNow.plusSeconds(300));
                 AuthSessionInfo authSess = loadActiveAuthSessionInTx(txJdbc, tenantId, actor);
 
-                txJdbc.update("""
-                    INSERT INTO agent_run(
-                        tenant_id, id, session_id, principal_id, patient_id, order_id, order_revision,
-                        phase, resume_from_phase, run_version, head_seq, checkpoint_seq, budget,
-                        run_kind, source_run_id, booking_stage, stage_version,
-                        prepared_group_id, prepared_plans_digest, outcome_code)
-                    VALUES (?,?,?,?,?,?,?,'WAITING_USER',NULL,1,1,1,'{"kind":"BOOKING_EXECUTION"}'::jsonb,
-                        'BOOKING_EXECUTION',?,'WAIT_HOLD_AUTH',1,?,?,NULL)
-                    """,
-                    tenantId, execRunId, lockedSrc.sessionId(), self.principalId(), self.patientId(),
-                    lockedSrc.orderId(), lockedSrc.orderRevision(),
-                    sourceReadOnlyRunId, gen.groupId(), plansDigest);
+                if (onlineAgentMode) {
+                    // Insert execution run FIRST with immutable origin_auth_session_ref so schedule_plan(agent_run_id) FK succeeds!
+                    txJdbc.update("""
+                        INSERT INTO agent_run(
+                            tenant_id, id, session_id, principal_id, patient_id, order_id, order_revision,
+                            phase, resume_from_phase, run_version, head_seq, checkpoint_seq, budget,
+                            run_kind, source_run_id, booking_stage, stage_version,
+                            prepared_group_id, prepared_plans_digest, outcome_code, origin_auth_session_ref)
+                        VALUES (?,?,?,?,?,?,?,'WAITING_USER',NULL,1,1,1,'{"kind":"BOOKING_EXECUTION"}'::jsonb,
+                            'BOOKING_EXECUTION',?,'WAIT_HOLD_AUTH',1,NULL,NULL,NULL,?)
+                        """,
+                        tenantId, execRunId, lockedSrc.sessionId(), self.principalId(), self.patientId(),
+                        lockedSrc.orderId(), lockedSrc.orderRevision(),
+                        sourceReadOnlyRunId, authSess.sessionRef());
+                }
+
+                GeneratePlansResult gen = schedulePlanService.persistPreparedPlansInTx(
+                    txJdbc, self, actor, tenantId, lockedSrc.orderId(), lockedSrc.orderRevision(),
+                    batch, onlineAgentMode ? execRunId : null);
+
+                String plansDigest = computePreparedPlansDigest(gen.groupId(), gen.plans());
+                Instant prepExp = gen.plans().stream().map(PlanCandidateView::expiresAt).min(Instant::compareTo).orElse(dbNow.plusSeconds(300));
+
+                if (onlineAgentMode) {
+                    txJdbc.update("""
+                        UPDATE agent_run
+                        SET prepared_group_id = ?, prepared_plans_digest = ?
+                        WHERE tenant_id = ? AND id = ?
+                        """, gen.groupId(), plansDigest, tenantId, execRunId);
+                } else {
+                    txJdbc.update("""
+                        INSERT INTO agent_run(
+                            tenant_id, id, session_id, principal_id, patient_id, order_id, order_revision,
+                            phase, resume_from_phase, run_version, head_seq, checkpoint_seq, budget,
+                            run_kind, source_run_id, booking_stage, stage_version,
+                            prepared_group_id, prepared_plans_digest, outcome_code)
+                        VALUES (?,?,?,?,?,?,?,'WAITING_USER',NULL,1,1,1,'{"kind":"BOOKING_EXECUTION"}'::jsonb,
+                            'BOOKING_EXECUTION',?,'WAIT_HOLD_AUTH',1,?,?,NULL)
+                        """,
+                        tenantId, execRunId, lockedSrc.sessionId(), self.principalId(), self.patientId(),
+                        lockedSrc.orderId(), lockedSrc.orderRevision(),
+                        sourceReadOnlyRunId, gen.groupId(), plansDigest);
+                }
 
                 txJdbc.update("""
                     INSERT INTO agent_run_job(tenant_id, run_id, state, priority, due_at, fence, attempt)
@@ -433,10 +496,12 @@ public final class AgentBookingExecutionService {
                 appendEventAndCheckpointInTx(txJdbc, tenantId, execRunId, 1L, "PREPARE_BOOKING",
                     commandId, reqDigest, "group:" + gen.groupId(), ckpt, AgentRunStateMachine.GENESIS_DIGEST);
 
-                return new PreparedBookingResult(
+                PreparedBookingResult prepared = new PreparedBookingResult(
                     execRunId, sourceReadOnlyRunId, lockedSrc.sessionId(),
                     lockedSrc.orderId(), lockedSrc.orderRevision(),
                     gen.groupId(), plansDigest, gen.solverPath(), gen.plans(), false);
+                commandResult.accept(prepared);
+                return prepared;
             });
         } catch (HoldException hex) {
             throw translateHoldException(hex);
@@ -494,7 +559,7 @@ public final class AgentBookingExecutionService {
                 throw new BookingAgentException(409, "PLAN_EXPIRED", "schedule_plan has expired");
             }
 
-            Instant boundExp = minInstant(plan.expiresAt(), authSess.expiresAt(), authExpiresAt);
+            Instant boundExp = CanonicalHoldPlan.truncateToMicros(minInstant(plan.expiresAt(), authSess.expiresAt(), authExpiresAt));
             if (!boundExp.isAfter(dbNow)) {
                 throw new BookingAgentException(409, "AUTH_EXPIRED", "authorization deadline already passed");
             }
@@ -535,119 +600,7 @@ public final class AgentBookingExecutionService {
             planId, providedHoldDigestH, viewDigest, truncExp);
 
         try {
-            return identity.withPatientHoldTransaction(actor, tenantId, ctx -> {
-                JdbcTemplate txJdbc = ctx.jdbc();
-                Self self = ctx.identity();
-                Instant dbNow = dbNow(txJdbc);
-                AuthSessionInfo authSess = loadActiveAuthSessionInTx(txJdbc, tenantId, actor);
-
-                JobRow job = lockJob(txJdbc, tenantId, execRunId);
-                ExecRunRow run = loadExecRunForPatient(txJdbc, tenantId, self, execRunId, true);
-
-                Optional<AuthorizedActionReceipt> replay = findActionByCommandId(
-                    txJdbc, tenantId, execRunId, commandId, reqDigest);
-                if (replay.isPresent()) {
-                    return replay.get();
-                }
-
-                if (run.bookingStage() != BookingStage.WAIT_HOLD_AUTH) {
-                    throw new BookingAgentException(409, "INVALID_STAGE",
-                        "Cannot authorize HOLD in stage " + run.bookingStage());
-                }
-
-                InitialCkptRef initRef = loadSourceRefFromCheckpoint(txJdbc, tenantId, execRunId);
-                PlanRow plan = loadVerifiedPlanForRun(txJdbc, tenantId, self, run, planId, true);
-
-                Instant maxAllowedExp = minInstant(plan.expiresAt(), authSess.expiresAt(), authExpiresAt);
-                if (truncExp.isAfter(maxAllowedExp)) {
-                    throw new BookingAgentException(409, "GRANT_EXPIRY_EXCEEDS_BOUND",
-                        "expiresAt exceeds plan/authSession/auth upper bound");
-                }
-                if (!dbNow.isBefore(truncExp)) {
-                    throw new BookingAgentException(409, "GRANT_EXPIRED", "Hold authorization already expired");
-                }
-
-                // §9.5: Recompute BOTH trusted viewDigest from PG AND H inside the lock!
-                String expectedViewJson = buildTrustedHoldViewJson(txJdbc, tenantId, plan, truncExp, initRef.zoneId());
-                String expectedViewDigest = IdentityService.digest("HOLD_VIEW_V2:" + expectedViewJson);
-                if (!expectedViewDigest.equals(viewDigest)) {
-                    throw new BookingAgentException(409, "HOLD_VIEW_DIGEST_MISMATCH",
-                        "Provided viewDigest does not match live authoritative PG schedule_plan view");
-                }
-
-                TrustedContextKey k = new TrustedContextKey(tenantId, self.principalId(), self.patientId(), run.sessionId(), execRunId);
-                String expectedH = AgentBookingAuthStateMachine.computeHoldAuthDigestV1(
-                    k, initRef.sourceRef(), run.stageVersion(), actionId, plan.planId(), plan.planDigest(),
-                    plan.domainId(), plan.snapshotDigest(), expectedViewDigest, truncExp);
-                if (!expectedH.equals(providedHoldDigestH)) {
-                    throw new BookingAgentException(409, "HOLD_DIGEST_MISMATCH",
-                        "Provided Hold authorization digest H does not match authoritative PG plan binding");
-                }
-
-                String opKey = AgentBookingAuthStateMachine.computeWriteOperationKeyV1(k, ActionType.CREATE_HOLD, actionId);
-                UUID bookingKey = UUID.randomUUID();
-                String inputDigest = IdentityService.digest("HOLD_IN:" + expectedH + ":" + bookingKey);
-
-                txJdbc.update("""
-                    INSERT INTO agent_tool_execution(
-                        tenant_id, run_id, action_id, operation_key, tool_name, input_digest,
-                        ir_version, context_digest, status, attempt, fence, booking_key)
-                    VALUES (?,?,?,?,'CREATE_HOLD',?,?,?,'INTENT',1,?,?)
-                    """,
-                    tenantId, execRunId, actionId, opKey, inputDigest,
-                    initRef.sourceRef().irVersion(), plan.snapshotDigest(), job.fence(), bookingKey);
-
-                txJdbc.update("""
-                    INSERT INTO agent_booking_action(
-                        tenant_id, run_id, action_id, stage_version, source_run_id, principal_id, patient_id,
-                        order_id, order_revision, action_type, command_id, request_digest,
-                        plan_id, hold_id, binding_digest, view_digest, expires_at,
-                        status, consumed_at, operation_key, booking_key, result_ref,
-                        auth_session_ref, auth_session_expires_at, expected_hold_version)
-                    VALUES (?,?,?,?,?,?,?,?,?,'CREATE_HOLD',?,?,?,NULL,?,?,?,'AUTHORIZED',NULL,?,?,NULL,?,?,NULL)
-                    """,
-                    tenantId, execRunId, actionId, run.stageVersion(), run.sourceRunId(), self.principalId(), self.patientId(),
-                    run.orderId(), run.orderRevision(), commandId, reqDigest,
-                    plan.planId(), expectedH, expectedViewDigest, OffsetDateTime.ofInstant(truncExp, ZoneOffset.UTC),
-                    opKey, bookingKey,
-                    authSess.sessionRef(), OffsetDateTime.ofInstant(authSess.expiresAt(), ZoneOffset.UTC));
-
-                long nextStageVer = run.stageVersion() + 1;
-                long nextSeq = run.headSeq() + 1;
-                String prevDigest = loadCheckpointDigest(txJdbc, tenantId, execRunId, run.checkpointSeq());
-
-                txJdbc.update("""
-                    UPDATE agent_run
-                    SET phase = 'WAITING_TOOL', booking_stage = 'HOLD_INTENT',
-                        stage_version = ?, run_version = run_version + 1,
-                        head_seq = ?, checkpoint_seq = ?, updated_at = clock_timestamp()
-                    WHERE tenant_id = ? AND id = ?
-                    """, nextStageVer, nextSeq, nextSeq, tenantId, execRunId);
-
-                Map<String, Object> ckpt = new LinkedHashMap<>();
-                ckpt.put("stage", BookingStage.HOLD_INTENT.name());
-                ckpt.put("stageVersion", nextStageVer);
-                ckpt.put("sourceRunId", run.sourceRunId().toString());
-                ckpt.put("irVersion", initRef.sourceRef().irVersion());
-                ckpt.put("irDigest", initRef.sourceRef().irDigest());
-                ckpt.put("policyDigest", initRef.sourceRef().policyDigest());
-                ckpt.put("holdActionId", actionId);
-                ckpt.put("holdAuthDigestH", expectedH);
-                ckpt.put("planId", plan.planId().toString());
-                ckpt.put("bookingKey", bookingKey.toString());
-                appendEventAndCheckpointInTx(txJdbc, tenantId, execRunId, nextSeq, "GRANT_HOLD",
-                    commandId, reqDigest, "action:" + actionId, ckpt, prevDigest);
-
-                txJdbc.update("""
-                    UPDATE agent_run_job
-                    SET state = 'READY', due_at = clock_timestamp(), owner = NULL, lease_until = NULL,
-                        updated_at = clock_timestamp()
-                    WHERE tenant_id = ? AND run_id = ?
-                    """, tenantId, execRunId);
-
-                return new AuthorizedActionReceipt(
-                    execRunId, actionId, ActionType.CREATE_HOLD, opKey, bookingKey, expectedH, nextStageVer, false);
-            });
+            return identity.withPatientHoldTransaction(actor, tenantId, ctx -> authorizeHoldInTx(actor, tenantId, execRunId, commandId, actionId, planId, providedHoldDigestH, viewDigest, expiresAt, authExpiresAt, ctx, reqDigest, truncExp));
         } catch (IdentityService.Denied d) {
             throw new BookingAgentException(403, "UNAUTHORIZED", d.getMessage(), d);
         } catch (IdentityService.ClockUncertain cu) {
@@ -691,7 +644,7 @@ public final class AgentBookingExecutionService {
                     "Hold is not active/confirmable: state=" + hold.state());
             }
 
-            Instant boundExp = minInstant(hold.expiresAt(), authSess.expiresAt(), authExpiresAt);
+            Instant boundExp = CanonicalHoldPlan.truncateToMicros(minInstant(hold.expiresAt(), authSess.expiresAt(), authExpiresAt));
             if (!dbNow.isBefore(boundExp)) {
                 throw new BookingAgentException(409, "AUTH_EXPIRED", "Confirm authorization deadline already passed");
             }
@@ -732,134 +685,7 @@ public final class AgentBookingExecutionService {
             holdId, providedConfirmDigestC, viewDigest, truncExp);
 
         try {
-            return identity.withPatientHoldTransaction(actor, tenantId, ctx -> {
-                JdbcTemplate txJdbc = ctx.jdbc();
-                Self self = ctx.identity();
-                Instant dbNow = dbNow(txJdbc);
-                AuthSessionInfo authSess = loadActiveAuthSessionInTx(txJdbc, tenantId, actor);
-
-                JobRow job = lockJob(txJdbc, tenantId, execRunId);
-                ExecRunRow run = loadExecRunForPatient(txJdbc, tenantId, self, execRunId, true);
-
-                Optional<AuthorizedActionReceipt> replay = findActionByCommandId(
-                    txJdbc, tenantId, execRunId, commandId, reqDigest);
-                if (replay.isPresent()) {
-                    return replay.get();
-                }
-
-                if (run.bookingStage() != BookingStage.WAIT_CONFIRM_AUTH || run.activeHoldId() == null) {
-                    throw new BookingAgentException(409, "INVALID_STAGE",
-                        "Cannot authorize CONFIRM in stage " + run.bookingStage());
-                }
-                if (!run.activeHoldId().equals(holdId)) {
-                    throw new BookingAgentException(409, "HOLD_MISMATCH",
-                        "Provided holdId does not match run's active Hold");
-                }
-
-                InitialCkptRef initRef = loadSourceRefFromCheckpoint(txJdbc, tenantId, execRunId);
-                String holdDigestH = loadConsumedHoldDigestH(txJdbc, tenantId, execRunId);
-                if (providedConfirmDigestC.equals(holdDigestH)) {
-                    throw new BookingAgentException(409, "HOLD_AND_CONFIRM_DIGESTS_NOT_INTERCHANGEABLE",
-                        "Hold authorization digest H cannot be reused to authorize CONFIRM");
-                }
-
-                HoldDbRow hold = loadHoldForPatient(txJdbc, tenantId, self, holdId, true);
-                if (!"HELD".equals(hold.state()) || !dbNow.isBefore(hold.expiresAt())) {
-                    throw new BookingAgentException(409, "HOLD_NOT_CONFIRMABLE",
-                        "Hold is not active/confirmable: state=" + hold.state());
-                }
-
-                Instant maxAllowedExp = minInstant(hold.expiresAt(), authSess.expiresAt(), authExpiresAt);
-                if (truncExp.isAfter(maxAllowedExp)) {
-                    throw new BookingAgentException(409, "GRANT_EXPIRY_EXCEEDS_BOUND",
-                        "Confirm expiresAt exceeds hold/authSession/auth upper bound");
-                }
-                if (!dbNow.isBefore(truncExp)) {
-                    throw new BookingAgentException(409, "GRANT_EXPIRED", "Confirm authorization already expired");
-                }
-
-                // §9.5: Recompute BOTH trusted confirm viewDigest from PG AND C inside the lock!
-                String expectedViewJson = buildTrustedConfirmViewJson(txJdbc, tenantId, hold, truncExp, initRef.zoneId());
-                String expectedViewDigest = IdentityService.digest("CONFIRM_VIEW_V2:" + expectedViewJson);
-                if (!expectedViewDigest.equals(viewDigest)) {
-                    throw new BookingAgentException(409, "CONFIRM_VIEW_DIGEST_MISMATCH",
-                        "Provided viewDigest does not match live authoritative PG hold view");
-                }
-
-                TrustedContextKey k = new TrustedContextKey(tenantId, self.principalId(), self.patientId(), run.sessionId(), execRunId);
-                String expectedC = AgentBookingAuthStateMachine.computeConfirmAuthDigestV1(
-                    k, initRef.sourceRef(), run.stageVersion(), actionId, holdDigestH,
-                    hold.holdId(), hold.version(), hold.expiresAt(), expectedViewDigest, truncExp);
-                if (!expectedC.equals(providedConfirmDigestC)) {
-                    throw new BookingAgentException(409, "CONFIRM_DIGEST_MISMATCH",
-                        "Provided Confirm authorization digest C does not match authoritative PG hold binding");
-                }
-
-                String opKey = AgentBookingAuthStateMachine.computeWriteOperationKeyV1(k, ActionType.CONFIRM, actionId);
-                UUID bookingKey = UUID.randomUUID();
-                String inputDigest = IdentityService.digest("CONFIRM_IN:" + expectedC + ":" + bookingKey);
-
-                txJdbc.update("""
-                    INSERT INTO agent_tool_execution(
-                        tenant_id, run_id, action_id, operation_key, tool_name, input_digest,
-                        ir_version, context_digest, status, attempt, fence, booking_key)
-                    VALUES (?,?,?,?,'CONFIRM',?,?,?,'INTENT',1,?,?)
-                    """,
-                    tenantId, execRunId, actionId, opKey, inputDigest,
-                    initRef.sourceRef().irVersion(), hold.planDigest(), job.fence(), bookingKey);
-
-                txJdbc.update("""
-                    INSERT INTO agent_booking_action(
-                        tenant_id, run_id, action_id, stage_version, source_run_id, principal_id, patient_id,
-                        order_id, order_revision, action_type, command_id, request_digest,
-                        plan_id, hold_id, binding_digest, view_digest, expires_at,
-                        status, consumed_at, operation_key, booking_key, result_ref,
-                        auth_session_ref, auth_session_expires_at, expected_hold_version)
-                    VALUES (?,?,?,?,?,?,?,?,?,'CONFIRM',?,?,?,?,?,?,?,'AUTHORIZED',NULL,?,?,NULL,?,?,?)
-                    """,
-                    tenantId, execRunId, actionId, run.stageVersion(), run.sourceRunId(), self.principalId(), self.patientId(),
-                    run.orderId(), run.orderRevision(), commandId, reqDigest,
-                    hold.planId(), hold.holdId(), expectedC, expectedViewDigest, OffsetDateTime.ofInstant(truncExp, ZoneOffset.UTC),
-                    opKey, bookingKey,
-                    authSess.sessionRef(), OffsetDateTime.ofInstant(authSess.expiresAt(), ZoneOffset.UTC), hold.version());
-
-                long nextStageVer = run.stageVersion() + 1;
-                long nextSeq = run.headSeq() + 1;
-                String prevDigest = loadCheckpointDigest(txJdbc, tenantId, execRunId, run.checkpointSeq());
-
-                txJdbc.update("""
-                    UPDATE agent_run
-                    SET phase = 'WAITING_TOOL', booking_stage = 'CONFIRM_INTENT',
-                        stage_version = ?, run_version = run_version + 1,
-                        head_seq = ?, checkpoint_seq = ?, updated_at = clock_timestamp()
-                    WHERE tenant_id = ? AND id = ?
-                    """, nextStageVer, nextSeq, nextSeq, tenantId, execRunId);
-
-                Map<String, Object> ckpt = new LinkedHashMap<>();
-                ckpt.put("stage", BookingStage.CONFIRM_INTENT.name());
-                ckpt.put("stageVersion", nextStageVer);
-                ckpt.put("sourceRunId", run.sourceRunId().toString());
-                ckpt.put("irVersion", initRef.sourceRef().irVersion());
-                ckpt.put("irDigest", initRef.sourceRef().irDigest());
-                ckpt.put("policyDigest", initRef.sourceRef().policyDigest());
-                ckpt.put("confirmActionId", actionId);
-                ckpt.put("confirmAuthDigestC", expectedC);
-                ckpt.put("holdId", hold.holdId().toString());
-                ckpt.put("expectedHoldVersion", hold.version());
-                ckpt.put("bookingKey", bookingKey.toString());
-                appendEventAndCheckpointInTx(txJdbc, tenantId, execRunId, nextSeq, "GRANT_CONFIRM",
-                    commandId, reqDigest, "action:" + actionId, ckpt, prevDigest);
-
-                txJdbc.update("""
-                    UPDATE agent_run_job
-                    SET state = 'READY', due_at = clock_timestamp(), owner = NULL, lease_until = NULL,
-                        updated_at = clock_timestamp()
-                    WHERE tenant_id = ? AND run_id = ?
-                    """, tenantId, execRunId);
-
-                return new AuthorizedActionReceipt(
-                    execRunId, actionId, ActionType.CONFIRM, opKey, bookingKey, expectedC, nextStageVer, false);
-            });
+            return identity.withPatientHoldTransaction(actor, tenantId, ctx -> authorizeConfirmInTx(actor, tenantId, execRunId, commandId, actionId, holdId, providedConfirmDigestC, viewDigest, expiresAt, authExpiresAt, ctx, reqDigest, truncExp));
         } catch (IdentityService.Denied d) {
             throw new BookingAgentException(403, "UNAUTHORIZED", d.getMessage(), d);
         } catch (IdentityService.ClockUncertain cu) {
@@ -965,12 +791,15 @@ public final class AgentBookingExecutionService {
         }
 
         TbOutcome tb;
-        try {
+        boolean critical=Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM agent_run WHERE tenant_id=? AND id=? AND principal_id=? AND run_kind='BOOKING_EXECUTION' AND booking_stage='CONFIRM_INTENT')",Boolean.class,tenantId,execRunId,actor.id()));
+        try (var scope=critical ? com.medslot.infrastructure.overload.CriticalConnectionScope.open() : null) {
             tb = identity.withPatientHoldTransaction(actor, tenantId, ctx ->
                 executeTbInTx(ctx.jdbc(), ctx.identity(), actor, tenantId, execRunId, workerId, expectedFence, cb));
         } catch (BookingAgentException bae) {
             throw bae;
         } catch (HoldException hex) {
+            if(hex.code()==CanonicalHoldPlan.ErrorCode.HOLD_COOLDOWN)
+                return markCooldownRejected(actor,tenantId,execRunId,workerId,expectedFence,hex.retryAt());
             throw translateHoldException(hex);
         } catch (IdentityService.Denied d) {
             throw new BookingAgentException(403, "UNAUTHORIZED", d.getMessage(), d);
@@ -1158,7 +987,9 @@ public final class AgentBookingExecutionService {
             PlanRow plan = loadVerifiedPlanForRun(txJdbc, tenantId, self, run, action.planId(), true);
             TrustedCandidatePlan tcp = CanonicalHoldPlan.fromCanonicalJson(plan.canonicalPlanJson());
             HoldCommand cmd = new HoldCommand(plan.planId(), plan.planDigest(), action.bookingKey());
-            HoldResult hr = holdService.createPatientHoldInTx(txJdbc, self, actor, tenantId, cmd, tcp, p -> {});
+            HoldResult hr = "AGENT".equals(plan.purpose())
+                ? holdService.createPatientAgentHoldInTx(txJdbc, self, actor, tenantId, cmd, tcp, execRunId, p -> {})
+                : holdService.createPatientHoldInTx(txJdbc, self, actor, tenantId, cmd, tcp, p -> {});
             resultHoldId = hr.holdId();
             resultRef = "hold:" + resultHoldId;
         } else {
@@ -1535,6 +1366,67 @@ public final class AgentBookingExecutionService {
         });
     }
 
+    private StepExecutionResult markCooldownRejected(
+        Actor actor, UUID tenantId, UUID execRunId, String workerId, long fence, Instant retryAt
+    ) {
+        String reason="HOLD_COOLDOWN";
+        return identity.withPatientHoldTransaction(actor, tenantId, ctx -> {
+            JdbcTemplate txJdbc = ctx.jdbc();
+            Self self = ctx.identity();
+            JobRow job = lockJob(txJdbc, tenantId, execRunId);
+            ExecRunRow run = loadExecRunForPatient(txJdbc, tenantId, self, execRunId, true);
+            if (!"LEASED".equals(job.state()) || !workerId.equals(job.owner()) || job.fence() != fence) {
+                throw new BookingAgentException(409, "STALE_WORKER_FENCE", "Lost fence while marking EXPIRED");
+            }
+            ActionType type = run.bookingStage() == BookingStage.CONFIRM_INTENT ? ActionType.CONFIRM : ActionType.CREATE_HOLD;
+            ToolRow tool = lockLatestToolForType(txJdbc, tenantId, execRunId, type);
+            ActionRow action=lockAction(txJdbc,tenantId,execRunId,tool.actionId());
+            if(queryHoldReceiptInTx(txJdbc,tenantId,self.principalId(),action.bookingKey()).isPresent())
+                throw new BookingAgentException(409,"RESULT_REQUIRES_RECONCILE","Authoritative result appeared; recover original receipt");
+            String payload=toJson(Map.of("code",reason,"retryAt",retryAt.toString(),"assistance","OFFLINE_SERVICE_DESK"));
+            txJdbc.update("UPDATE agent_tool_execution SET result_payload=?::jsonb,result_digest=?,result_ref=? WHERE tenant_id=? AND run_id=? AND action_id=?",payload,IdentityService.digest(payload),reason,tenantId,execRunId,tool.actionId());
+            txJdbc.update("""
+                UPDATE agent_booking_action SET status = 'REJECTED', updated_at = clock_timestamp()
+                WHERE tenant_id = ? AND run_id = ? AND action_id = ? AND status = 'AUTHORIZED'
+                """, tenantId, execRunId, tool.actionId());
+            txJdbc.update("""
+                UPDATE agent_tool_execution SET status = 'STALE', fence = ?, updated_at = clock_timestamp()
+                WHERE tenant_id = ? AND run_id = ? AND action_id = ? AND status = 'INTENT'
+                """, fence, tenantId, execRunId, tool.actionId());
+
+            long nextStageVer = run.stageVersion() + 1;
+            long nextSeq = run.headSeq() + 1;
+            String prevDigest = loadCheckpointDigest(txJdbc, tenantId, execRunId, run.checkpointSeq());
+            InitialCkptRef initRef = loadSourceRefFromCheckpoint(txJdbc, tenantId, execRunId);
+
+            txJdbc.update("""
+                UPDATE agent_run
+                SET phase = 'REJECTED', booking_stage = 'REJECTED', outcome_code = ?,
+                    stage_version = ?, run_version = run_version + 1,
+                    head_seq = ?, checkpoint_seq = ?, updated_at = clock_timestamp()
+                WHERE tenant_id = ? AND id = ?
+                """, reason, nextStageVer, nextSeq, nextSeq, tenantId, execRunId);
+
+            Map<String, Object> ckpt = new LinkedHashMap<>();
+            ckpt.put("stage", BookingStage.REJECTED.name());
+            ckpt.put("stageVersion", nextStageVer);
+            ckpt.put("sourceRunId", run.sourceRunId().toString());
+            ckpt.put("irVersion", initRef.sourceRef().irVersion());
+            ckpt.put("irDigest", initRef.sourceRef().irDigest());
+            ckpt.put("policyDigest", initRef.sourceRef().policyDigest());
+            ckpt.put("reason", reason);
+            ckpt.put("retryAt",retryAt.toString());
+            ckpt.put("assistance","OFFLINE_SERVICE_DESK");
+            appendEventAndCheckpointInTx(txJdbc, tenantId, execRunId, nextSeq, "HOLD_COOLDOWN",
+                null, null, reason, ckpt, prevDigest);
+
+            finalizeJobWithTerminalFenceInTx(txJdbc, tenantId, execRunId, workerId, fence, "DONE");
+
+            return new StepExecutionResult(execRunId, BookingStage.REJECTED, "REJECTED",
+                type, tool.bookingKey(), run.activeHoldId(), null, reason, false);
+        });
+    }
+
     // =========================================================================
     // 6. REJECT & CANCEL (NEVER CANCELS BOOKED; RELEASES OWN ACTIVE HOLD VIA REVOKED) (§5)
     // =========================================================================
@@ -1559,129 +1451,7 @@ public final class AgentBookingExecutionService {
         }
 
         try {
-            return identity.withPatientHoldTransaction(actor, tenantId, ctx -> {
-                JdbcTemplate txJdbc = ctx.jdbc();
-                Self self = ctx.identity();
-
-                JobRow job = lockJob(txJdbc, tenantId, execRunId);
-                ExecRunRow run = loadExecRunForPatient(txJdbc, tenantId, self, execRunId, true);
-
-                if (run.bookingStage() == BookingStage.BOOKED && run.bookedAppointmentId() != null) {
-                    return new CancelExecutionResult(execRunId, false, "ALREADY_BOOKED_PROTECTED",
-                        BookingStage.BOOKED, null, run.bookedAppointmentId());
-                }
-                Optional<UUID> committedAppt = findCommittedConfirmAppointmentForRun(txJdbc, tenantId, self.principalId(), execRunId);
-                if (committedAppt.isPresent()) {
-                    return new CancelExecutionResult(execRunId, false, "ALREADY_BOOKED_PROTECTED",
-                        BookingStage.BOOKED, null, committedAppt.get());
-                }
-                if (run.bookingStage() == BookingStage.CANCELLED || run.bookingStage() == BookingStage.REJECTED) {
-                    return new CancelExecutionResult(execRunId, true, "ALREADY_" + run.bookingStage().name(),
-                        run.bookingStage(), null, null);
-                }
-
-                long nextFence = job.fence() + 1;
-                txJdbc.update("""
-                    UPDATE agent_run_job
-                    SET state = 'DONE', owner = NULL, lease_until = NULL, fence = ?, updated_at = clock_timestamp()
-                    WHERE tenant_id = ? AND run_id = ?
-                    """, nextFence, tenantId, execRunId);
-
-                txJdbc.update("""
-                    UPDATE agent_booking_action
-                    SET status = ?, updated_at = clock_timestamp()
-                    WHERE tenant_id = ? AND run_id = ? AND status = 'AUTHORIZED'
-                    """, isReject ? "REJECTED" : "REVOKED", tenantId, execRunId);
-                txJdbc.update("""
-                    UPDATE agent_tool_execution
-                    SET status = 'CANCELLED', fence = ?, updated_at = clock_timestamp()
-                    WHERE tenant_id = ? AND run_id = ? AND status = 'INTENT'
-                    """, nextFence, tenantId, execRunId);
-
-                UUID releasedHoldId = null;
-                Optional<UUID> ownHoldIdOpt = findCommittedHoldForRun(txJdbc, tenantId, self.principalId(), execRunId);
-                if (ownHoldIdOpt.isPresent()) {
-                    UUID ownHoldId = ownHoldIdOpt.get();
-                    HoldDbRow hold = loadHoldForPatient(txJdbc, tenantId, self, ownHoldId, true);
-                    if ("CONFIRMED".equals(hold.state())) {
-                        Optional<ExternalConfirmRow> ext = queryExternalConfirmedAppointmentInTx(txJdbc, tenantId, self.patientId(), run.orderId(), ownHoldId);
-                        return new CancelExecutionResult(execRunId, false, "ALREADY_BOOKED_PROTECTED",
-                            BookingStage.BOOKED, null, ext.map(ExternalConfirmRow::appointmentId).orElse(null));
-                    }
-                    if ("HELD".equals(hold.state())) {
-                        String reason = isReject ? "AGENT_CONFIRM_REJECTED" : "AGENT_RUN_CANCELLED";
-                        ReleaseOutcome out = holdExpiryService.releaseHoldInTx(
-                            txJdbc, tenantId, hold.holdId(), hold.version(), false, "REVOKED", reason, null);
-                        if (out == ReleaseOutcome.RELEASED) {
-                            releasedHoldId = hold.holdId();
-                            TrustedContextKey k = new TrustedContextKey(tenantId, self.principalId(), self.patientId(), run.sessionId(), execRunId);
-                            String relActionId = "release:" + commandId;
-                            String relOpKey = AgentBookingAuthStateMachine.computeWriteOperationKeyV1(k, ActionType.RELEASE_OWN_HOLD, relActionId);
-                            UUID relBookingKey = UUID.randomUUID();
-                            InitialCkptRef initRef = loadSourceRefFromCheckpoint(txJdbc, tenantId, execRunId);
-                            String relDigest = IdentityService.digest("REL:" + hold.holdId() + ":" + reason);
-                            String relPayload = toJson(Map.of("holdId", hold.holdId().toString(), "targetState", "REVOKED", "reason", reason));
-
-                            txJdbc.update("""
-                                INSERT INTO agent_tool_execution(
-                                    tenant_id, run_id, action_id, operation_key, tool_name, input_digest,
-                                    ir_version, context_digest, status, attempt, fence, booking_key,
-                                    result_ref, result_digest, result_payload)
-                                VALUES (?,?,?,?,'RELEASE_OWN_HOLD',?,?,?,'VERIFIED',1,?,?,?, ?, ?::jsonb)
-                                """,
-                                tenantId, execRunId, relActionId, relOpKey, relDigest,
-                                initRef.sourceRef().irVersion(), hold.planDigest(), nextFence, relBookingKey,
-                                "hold_revoked:" + hold.holdId(), relDigest, relPayload);
-
-                            txJdbc.update("""
-                                INSERT INTO agent_booking_action(
-                                    tenant_id, run_id, action_id, stage_version, source_run_id, principal_id, patient_id,
-                                    order_id, order_revision, action_type, command_id, request_digest,
-                                    plan_id, hold_id, binding_digest, view_digest, expires_at,
-                                    status, consumed_at, operation_key, booking_key, result_ref)
-                                VALUES (?,?,?,?,?,?,?,?,?,'RELEASE_OWN_HOLD',?,?,?,?,?,?,clock_timestamp(),'CONSUMED',clock_timestamp(),?,?,?)
-                                """,
-                                tenantId, execRunId, relActionId, run.stageVersion(), run.sourceRunId(),
-                                self.principalId(), self.patientId(), run.orderId(), run.orderRevision(),
-                                "rel:" + commandId, relDigest, hold.planId(), hold.holdId(), relDigest, relDigest,
-                                relOpKey, relBookingKey, "hold_revoked:" + hold.holdId());
-                        }
-                    }
-                }
-
-                BookingStage terminalStage = isReject ? BookingStage.REJECTED : BookingStage.CANCELLED;
-                String terminalPhase = terminalStage.name();
-                long nextStageVer = run.stageVersion() + 1;
-                long nextSeq = run.headSeq() + 1;
-                String prevDigest = loadCheckpointDigest(txJdbc, tenantId, execRunId, run.checkpointSeq());
-                InitialCkptRef initRef = loadSourceRefFromCheckpoint(txJdbc, tenantId, execRunId);
-
-                txJdbc.update("""
-                    UPDATE agent_run
-                    SET phase = ?, booking_stage = ?, outcome_code = ?,
-                        stage_version = ?, run_version = run_version + 1,
-                        head_seq = ?, checkpoint_seq = ?, updated_at = clock_timestamp()
-                    WHERE tenant_id = ? AND id = ?
-                    """, terminalPhase, terminalStage.name(),
-                    releasedHoldId != null ? terminalPhase + "_HOLD_REVOKED" : terminalPhase,
-                    nextStageVer, nextSeq, nextSeq, tenantId, execRunId);
-
-                Map<String, Object> ckpt = new LinkedHashMap<>();
-                ckpt.put("stage", terminalStage.name());
-                ckpt.put("stageVersion", nextStageVer);
-                ckpt.put("sourceRunId", run.sourceRunId().toString());
-                ckpt.put("irVersion", initRef.sourceRef().irVersion());
-                ckpt.put("irDigest", initRef.sourceRef().irDigest());
-                ckpt.put("policyDigest", initRef.sourceRef().policyDigest());
-                if (releasedHoldId != null) ckpt.put("releasedHoldId", releasedHoldId.toString());
-                appendEventAndCheckpointInTx(txJdbc, tenantId, execRunId, nextSeq, terminalPhase,
-                    commandId, IdentityService.digest(terminalPhase + ":" + commandId),
-                    releasedHoldId != null ? "hold_revoked:" + releasedHoldId : terminalPhase, ckpt, prevDigest);
-
-                return new CancelExecutionResult(execRunId, true,
-                    releasedHoldId != null ? "RELEASED_OWN_HOLD" : terminalPhase,
-                    terminalStage, releasedHoldId, null);
-            });
+            return identity.withPatientHoldTransaction(actor, tenantId, ctx -> cancelExecutionRunInTx(actor, tenantId, execRunId, commandId, isReject, ctx));
         } catch (IdentityService.Denied d) {
             throw new BookingAgentException(403, "UNAUTHORIZED", d.getMessage(), d);
         } catch (IdentityService.ClockUncertain cu) {
@@ -1895,7 +1665,7 @@ public final class AgentBookingExecutionService {
 
     private record PlanRow(
         UUID planId, UUID groupId, int rank, String planDigest, String canonicalPlanJson,
-        String snapshotDigest, String domainId, Instant expiresAt, String state
+        String snapshotDigest, String domainId, Instant expiresAt, String state, String purpose
     ) {}
 
     private record HoldDbRow(
@@ -2074,7 +1844,7 @@ public final class AgentBookingExecutionService {
     ) {
         String sql = """
             SELECT id, owner_principal_id, patient_id, order_id, order_revision, group_id, rank,
-                   plan_digest, canonical_plan::text, snapshot_digest, domain_id, expires_at, state, purpose
+                   plan_digest, canonical_plan::text, snapshot_digest, domain_id, expires_at, state, purpose, agent_run_id
             FROM schedule_plan
             WHERE tenant_id = ? AND id = ?
             """ + (forUpdate ? " FOR UPDATE" : "");
@@ -2083,8 +1853,14 @@ public final class AgentBookingExecutionService {
                 || !self.patientId().equals(rs.getObject("patient_id", UUID.class))) {
                 throw new BookingAgentException(404, "OUT_OF_SCOPE", "schedule_plan does not belong to patient");
             }
-            if (!"BOOKING".equals(rs.getString("purpose"))) {
-                throw new BookingAgentException(409, "PLAN_PURPOSE_MISMATCH", "schedule_plan purpose is not BOOKING");
+            String purp = rs.getString("purpose");
+            UUID planAgentRun = rs.getObject("agent_run_id", UUID.class);
+            if ("AGENT".equals(purp)) {
+                if (!run.runId().equals(planAgentRun)) {
+                    throw new BookingAgentException(409, "PLAN_AGENT_RUN_MISMATCH", "AGENT schedule_plan belongs to another run");
+                }
+            } else if (!"BOOKING".equals(purp)) {
+                throw new BookingAgentException(409, "PLAN_PURPOSE_MISMATCH", "schedule_plan purpose is not BOOKING/AGENT");
             }
             UUID grp = rs.getObject("group_id", UUID.class);
             if (!Objects.equals(run.preparedGroupId(), grp)) {
@@ -2105,7 +1881,7 @@ public final class AgentBookingExecutionService {
                 rs.getObject("id", UUID.class), grp, rs.getInt("rank"),
                 rs.getString("plan_digest"), rs.getString("canonical_plan"),
                 rs.getString("snapshot_digest"), rs.getString("domain_id"),
-                rs.getObject("expires_at", OffsetDateTime.class).toInstant(), st);
+                rs.getObject("expires_at", OffsetDateTime.class).toInstant(), st, purp);
         }, tenantId, planId);
         if (rows.isEmpty()) {
             throw new BookingAgentException(404, "PLAN_NOT_FOUND", "schedule_plan not found");
@@ -2555,6 +2331,7 @@ public final class AgentBookingExecutionService {
 
     private static BookingAgentException translateHoldException(HoldException hex) {
         int status = switch (hex.code()) {
+            case HOLD_COOLDOWN -> 429;
             case UNAUTHORIZED -> 403;
             case INVALID_INPUT -> 400;
             case CLOCK_UNCERTAIN, RETRYABLE_LOCK_FAILURE -> 503;
@@ -2578,4 +2355,427 @@ public final class AgentBookingExecutionService {
     private static void requireNonBlank(String s, String name) {
         if (s == null || s.isBlank()) throw new BookingAgentException(400, "INVALID_INPUT", "blank " + name);
     }
+    AuthorizedActionReceipt authorizeHoldInTx(Actor actor, UUID tenantId, UUID execRunId, String commandId, String actionId,
+        UUID planId, String providedHoldDigestH, String viewDigest, Instant expiresAt, Instant authExpiresAt, IdentityService.PatientHoldContext ctx, String reqDigest, Instant truncExp) {
+        if (!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())
+            throw new IllegalStateException("requires patient root transaction");
+                JdbcTemplate txJdbc = ctx.jdbc();
+                Self self = ctx.identity();
+                Instant dbNow = dbNow(txJdbc);
+                AuthSessionInfo authSess = loadActiveAuthSessionInTx(txJdbc, tenantId, actor);
+
+                JobRow job = lockJob(txJdbc, tenantId, execRunId);
+                ExecRunRow run = loadExecRunForPatient(txJdbc, tenantId, self, execRunId, true);
+
+                Optional<AuthorizedActionReceipt> replay = findActionByCommandId(
+                    txJdbc, tenantId, execRunId, commandId, reqDigest);
+                if (replay.isPresent()) {
+                    return replay.get();
+                }
+
+                if (run.bookingStage() != BookingStage.WAIT_HOLD_AUTH) {
+                    throw new BookingAgentException(409, "INVALID_STAGE",
+                        "Cannot authorize HOLD in stage " + run.bookingStage());
+                }
+
+                InitialCkptRef initRef = loadSourceRefFromCheckpoint(txJdbc, tenantId, execRunId);
+                PlanRow plan = loadVerifiedPlanForRun(txJdbc, tenantId, self, run, planId, true);
+
+                Instant maxAllowedExp = minInstant(plan.expiresAt(), authSess.expiresAt(), authExpiresAt);
+                if (truncExp.isAfter(maxAllowedExp)) {
+                    throw new BookingAgentException(409, "GRANT_EXPIRY_EXCEEDS_BOUND",
+                        "expiresAt exceeds plan/authSession/auth upper bound");
+                }
+                if (!dbNow.isBefore(truncExp)) {
+                    throw new BookingAgentException(409, "GRANT_EXPIRED", "Hold authorization already expired");
+                }
+
+                // §9.5: Recompute BOTH trusted viewDigest from PG AND H inside the lock!
+                String expectedViewJson = buildTrustedHoldViewJson(txJdbc, tenantId, plan, truncExp, initRef.zoneId());
+                String expectedViewDigest = IdentityService.digest("HOLD_VIEW_V2:" + expectedViewJson);
+                if (!expectedViewDigest.equals(viewDigest)) {
+                    throw new BookingAgentException(409, "HOLD_VIEW_DIGEST_MISMATCH",
+                        "Provided viewDigest does not match live authoritative PG schedule_plan view");
+                }
+
+                TrustedContextKey k = new TrustedContextKey(tenantId, self.principalId(), self.patientId(), run.sessionId(), execRunId);
+                String expectedH = AgentBookingAuthStateMachine.computeHoldAuthDigestV1(
+                    k, initRef.sourceRef(), run.stageVersion(), actionId, plan.planId(), plan.planDigest(),
+                    plan.domainId(), plan.snapshotDigest(), expectedViewDigest, truncExp);
+                if (!expectedH.equals(providedHoldDigestH)) {
+                    throw new BookingAgentException(409, "HOLD_DIGEST_MISMATCH",
+                        "Provided Hold authorization digest H does not match authoritative PG plan binding");
+                }
+
+                String opKey = AgentBookingAuthStateMachine.computeWriteOperationKeyV1(k, ActionType.CREATE_HOLD, actionId);
+                UUID bookingKey = UUID.randomUUID();
+                String inputDigest = IdentityService.digest("HOLD_IN:" + expectedH + ":" + bookingKey);
+
+                txJdbc.update("""
+                    INSERT INTO agent_tool_execution(
+                        tenant_id, run_id, action_id, operation_key, tool_name, input_digest,
+                        ir_version, context_digest, status, attempt, fence, booking_key)
+                    VALUES (?,?,?,?,'CREATE_HOLD',?,?,?,'INTENT',1,?,?)
+                    """,
+                    tenantId, execRunId, actionId, opKey, inputDigest,
+                    initRef.sourceRef().irVersion(), plan.snapshotDigest(), job.fence(), bookingKey);
+
+                txJdbc.update("""
+                    INSERT INTO agent_booking_action(
+                        tenant_id, run_id, action_id, stage_version, source_run_id, principal_id, patient_id,
+                        order_id, order_revision, action_type, command_id, request_digest,
+                        plan_id, hold_id, binding_digest, view_digest, expires_at,
+                        status, consumed_at, operation_key, booking_key, result_ref,
+                        auth_session_ref, auth_session_expires_at, expected_hold_version)
+                    VALUES (?,?,?,?,?,?,?,?,?,'CREATE_HOLD',?,?,?,NULL,?,?,?,'AUTHORIZED',NULL,?,?,NULL,?,?,NULL)
+                    """,
+                    tenantId, execRunId, actionId, run.stageVersion(), run.sourceRunId(), self.principalId(), self.patientId(),
+                    run.orderId(), run.orderRevision(), commandId, reqDigest,
+                    plan.planId(), expectedH, expectedViewDigest, OffsetDateTime.ofInstant(truncExp, ZoneOffset.UTC),
+                    opKey, bookingKey,
+                    authSess.sessionRef(), OffsetDateTime.ofInstant(authSess.expiresAt(), ZoneOffset.UTC));
+
+                long nextStageVer = run.stageVersion() + 1;
+                long nextSeq = run.headSeq() + 1;
+                String prevDigest = loadCheckpointDigest(txJdbc, tenantId, execRunId, run.checkpointSeq());
+
+                txJdbc.update("""
+                    UPDATE agent_run
+                    SET phase = 'WAITING_TOOL', booking_stage = 'HOLD_INTENT',
+                        stage_version = ?, run_version = run_version + 1,
+                        head_seq = ?, checkpoint_seq = ?, updated_at = clock_timestamp()
+                    WHERE tenant_id = ? AND id = ?
+                    """, nextStageVer, nextSeq, nextSeq, tenantId, execRunId);
+
+                Map<String, Object> ckpt = new LinkedHashMap<>();
+                ckpt.put("stage", BookingStage.HOLD_INTENT.name());
+                ckpt.put("stageVersion", nextStageVer);
+                ckpt.put("sourceRunId", run.sourceRunId().toString());
+                ckpt.put("irVersion", initRef.sourceRef().irVersion());
+                ckpt.put("irDigest", initRef.sourceRef().irDigest());
+                ckpt.put("policyDigest", initRef.sourceRef().policyDigest());
+                ckpt.put("holdActionId", actionId);
+                ckpt.put("holdAuthDigestH", expectedH);
+                ckpt.put("planId", plan.planId().toString());
+                ckpt.put("bookingKey", bookingKey.toString());
+                appendEventAndCheckpointInTx(txJdbc, tenantId, execRunId, nextSeq, "GRANT_HOLD",
+                    commandId, reqDigest, "action:" + actionId, ckpt, prevDigest);
+
+                txJdbc.update("""
+                    UPDATE agent_run_job
+                    SET state = 'READY', due_at = clock_timestamp(), owner = NULL, lease_until = NULL,
+                        updated_at = clock_timestamp()
+                    WHERE tenant_id = ? AND run_id = ?
+                    """, tenantId, execRunId);
+
+                return new AuthorizedActionReceipt(
+                    execRunId, actionId, ActionType.CREATE_HOLD, opKey, bookingKey, expectedH, nextStageVer, false);
+    }
+
+    AuthorizedActionReceipt authorizeHoldInTx(Actor actor, UUID tenantId, UUID execRunId, String commandId, String actionId,
+        UUID planId, String providedHoldDigestH, String viewDigest, Instant expiresAt, Instant authExpiresAt, IdentityService.PatientHoldContext ctx) {
+        requireNonNull(actor, "actor");
+        requireNonNull(tenantId, "tenantId");
+        requireNonNull(execRunId, "execRunId");
+        requireNonBlank(commandId, "commandId");
+        requireNonBlank(actionId, "actionId");
+        requireNonNull(planId, "planId");
+        requireNonBlank(providedHoldDigestH, "providedHoldDigestH");
+        requireNonBlank(viewDigest, "viewDigest");
+        requireNonNull(expiresAt, "expiresAt");
+        requireNonNull(authExpiresAt, "authExpiresAt");
+        if (!actor.tenantId().equals(tenantId)) {
+            throw new BookingAgentException(404, "OUT_OF_SCOPE", "cross-tenant authorizeHold rejected");
+        }
+
+        Instant truncExp = CanonicalHoldPlan.truncateToMicros(expiresAt);
+        String reqDigest = computeAuthHoldRequestDigest(tenantId, actor.id(), execRunId, actionId,
+            planId, providedHoldDigestH, viewDigest, truncExp);
+
+
+        return authorizeHoldInTx(actor, tenantId, execRunId, commandId, actionId, planId, providedHoldDigestH, viewDigest, expiresAt, authExpiresAt, ctx, reqDigest, truncExp);
+    }
+
+    AuthorizedActionReceipt authorizeConfirmInTx(Actor actor, UUID tenantId, UUID execRunId, String commandId, String actionId,
+        UUID holdId, String providedConfirmDigestC, String viewDigest, Instant expiresAt, Instant authExpiresAt, IdentityService.PatientHoldContext ctx, String reqDigest, Instant truncExp) {
+        if (!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())
+            throw new IllegalStateException("requires patient root transaction");
+                JdbcTemplate txJdbc = ctx.jdbc();
+                Self self = ctx.identity();
+                Instant dbNow = dbNow(txJdbc);
+                AuthSessionInfo authSess = loadActiveAuthSessionInTx(txJdbc, tenantId, actor);
+
+                JobRow job = lockJob(txJdbc, tenantId, execRunId);
+                ExecRunRow run = loadExecRunForPatient(txJdbc, tenantId, self, execRunId, true);
+
+                Optional<AuthorizedActionReceipt> replay = findActionByCommandId(
+                    txJdbc, tenantId, execRunId, commandId, reqDigest);
+                if (replay.isPresent()) {
+                    return replay.get();
+                }
+
+                if (run.bookingStage() != BookingStage.WAIT_CONFIRM_AUTH || run.activeHoldId() == null) {
+                    throw new BookingAgentException(409, "INVALID_STAGE",
+                        "Cannot authorize CONFIRM in stage " + run.bookingStage());
+                }
+                if (!run.activeHoldId().equals(holdId)) {
+                    throw new BookingAgentException(409, "HOLD_MISMATCH",
+                        "Provided holdId does not match run's active Hold");
+                }
+
+                InitialCkptRef initRef = loadSourceRefFromCheckpoint(txJdbc, tenantId, execRunId);
+                String holdDigestH = loadConsumedHoldDigestH(txJdbc, tenantId, execRunId);
+                if (providedConfirmDigestC.equals(holdDigestH)) {
+                    throw new BookingAgentException(409, "HOLD_AND_CONFIRM_DIGESTS_NOT_INTERCHANGEABLE",
+                        "Hold authorization digest H cannot be reused to authorize CONFIRM");
+                }
+
+                HoldDbRow hold = loadHoldForPatient(txJdbc, tenantId, self, holdId, true);
+                if (!"HELD".equals(hold.state()) || !dbNow.isBefore(hold.expiresAt())) {
+                    throw new BookingAgentException(409, "HOLD_NOT_CONFIRMABLE",
+                        "Hold is not active/confirmable: state=" + hold.state());
+                }
+
+                Instant maxAllowedExp = minInstant(hold.expiresAt(), authSess.expiresAt(), authExpiresAt);
+                if (truncExp.isAfter(maxAllowedExp)) {
+                    throw new BookingAgentException(409, "GRANT_EXPIRY_EXCEEDS_BOUND",
+                        "Confirm expiresAt exceeds hold/authSession/auth upper bound");
+                }
+                if (!dbNow.isBefore(truncExp)) {
+                    throw new BookingAgentException(409, "GRANT_EXPIRED", "Confirm authorization already expired");
+                }
+
+                // §9.5: Recompute BOTH trusted confirm viewDigest from PG AND C inside the lock!
+                String expectedViewJson = buildTrustedConfirmViewJson(txJdbc, tenantId, hold, truncExp, initRef.zoneId());
+                String expectedViewDigest = IdentityService.digest("CONFIRM_VIEW_V2:" + expectedViewJson);
+                if (!expectedViewDigest.equals(viewDigest)) {
+                    throw new BookingAgentException(409, "CONFIRM_VIEW_DIGEST_MISMATCH",
+                        "Provided viewDigest does not match live authoritative PG hold view");
+                }
+
+                TrustedContextKey k = new TrustedContextKey(tenantId, self.principalId(), self.patientId(), run.sessionId(), execRunId);
+                String expectedC = AgentBookingAuthStateMachine.computeConfirmAuthDigestV1(
+                    k, initRef.sourceRef(), run.stageVersion(), actionId, holdDigestH,
+                    hold.holdId(), hold.version(), hold.expiresAt(), expectedViewDigest, truncExp);
+                if (!expectedC.equals(providedConfirmDigestC)) {
+                    throw new BookingAgentException(409, "CONFIRM_DIGEST_MISMATCH",
+                        "Provided Confirm authorization digest C does not match authoritative PG hold binding");
+                }
+
+                String opKey = AgentBookingAuthStateMachine.computeWriteOperationKeyV1(k, ActionType.CONFIRM, actionId);
+                UUID bookingKey = UUID.randomUUID();
+                String inputDigest = IdentityService.digest("CONFIRM_IN:" + expectedC + ":" + bookingKey);
+
+                txJdbc.update("""
+                    INSERT INTO agent_tool_execution(
+                        tenant_id, run_id, action_id, operation_key, tool_name, input_digest,
+                        ir_version, context_digest, status, attempt, fence, booking_key)
+                    VALUES (?,?,?,?,'CONFIRM',?,?,?,'INTENT',1,?,?)
+                    """,
+                    tenantId, execRunId, actionId, opKey, inputDigest,
+                    initRef.sourceRef().irVersion(), hold.planDigest(), job.fence(), bookingKey);
+
+                txJdbc.update("""
+                    INSERT INTO agent_booking_action(
+                        tenant_id, run_id, action_id, stage_version, source_run_id, principal_id, patient_id,
+                        order_id, order_revision, action_type, command_id, request_digest,
+                        plan_id, hold_id, binding_digest, view_digest, expires_at,
+                        status, consumed_at, operation_key, booking_key, result_ref,
+                        auth_session_ref, auth_session_expires_at, expected_hold_version)
+                    VALUES (?,?,?,?,?,?,?,?,?,'CONFIRM',?,?,?,?,?,?,?,'AUTHORIZED',NULL,?,?,NULL,?,?,?)
+                    """,
+                    tenantId, execRunId, actionId, run.stageVersion(), run.sourceRunId(), self.principalId(), self.patientId(),
+                    run.orderId(), run.orderRevision(), commandId, reqDigest,
+                    hold.planId(), hold.holdId(), expectedC, expectedViewDigest, OffsetDateTime.ofInstant(truncExp, ZoneOffset.UTC),
+                    opKey, bookingKey,
+                    authSess.sessionRef(), OffsetDateTime.ofInstant(authSess.expiresAt(), ZoneOffset.UTC), hold.version());
+
+                long nextStageVer = run.stageVersion() + 1;
+                long nextSeq = run.headSeq() + 1;
+                String prevDigest = loadCheckpointDigest(txJdbc, tenantId, execRunId, run.checkpointSeq());
+
+                txJdbc.update("""
+                    UPDATE agent_run
+                    SET phase = 'WAITING_TOOL', booking_stage = 'CONFIRM_INTENT',
+                        stage_version = ?, run_version = run_version + 1,
+                        head_seq = ?, checkpoint_seq = ?, updated_at = clock_timestamp()
+                    WHERE tenant_id = ? AND id = ?
+                    """, nextStageVer, nextSeq, nextSeq, tenantId, execRunId);
+
+                Map<String, Object> ckpt = new LinkedHashMap<>();
+                ckpt.put("stage", BookingStage.CONFIRM_INTENT.name());
+                ckpt.put("stageVersion", nextStageVer);
+                ckpt.put("sourceRunId", run.sourceRunId().toString());
+                ckpt.put("irVersion", initRef.sourceRef().irVersion());
+                ckpt.put("irDigest", initRef.sourceRef().irDigest());
+                ckpt.put("policyDigest", initRef.sourceRef().policyDigest());
+                ckpt.put("confirmActionId", actionId);
+                ckpt.put("confirmAuthDigestC", expectedC);
+                ckpt.put("holdId", hold.holdId().toString());
+                ckpt.put("expectedHoldVersion", hold.version());
+                ckpt.put("bookingKey", bookingKey.toString());
+                appendEventAndCheckpointInTx(txJdbc, tenantId, execRunId, nextSeq, "GRANT_CONFIRM",
+                    commandId, reqDigest, "action:" + actionId, ckpt, prevDigest);
+
+                txJdbc.update("""
+                    UPDATE agent_run_job
+                    SET state = 'READY', due_at = clock_timestamp(), owner = NULL, lease_until = NULL,
+                        updated_at = clock_timestamp()
+                    WHERE tenant_id = ? AND run_id = ?
+                    """, tenantId, execRunId);
+
+                return new AuthorizedActionReceipt(
+                    execRunId, actionId, ActionType.CONFIRM, opKey, bookingKey, expectedC, nextStageVer, false);
+    }
+
+    AuthorizedActionReceipt authorizeConfirmInTx(Actor actor, UUID tenantId, UUID execRunId, String commandId, String actionId,
+        UUID holdId, String providedConfirmDigestC, String viewDigest, Instant expiresAt, Instant authExpiresAt, IdentityService.PatientHoldContext ctx) {
+        requireNonNull(actor, "actor");
+        requireNonNull(tenantId, "tenantId");
+        requireNonNull(execRunId, "execRunId");
+        requireNonBlank(commandId, "commandId");
+        requireNonBlank(actionId, "actionId");
+        requireNonNull(holdId, "holdId");
+        requireNonBlank(providedConfirmDigestC, "providedConfirmDigestC");
+        requireNonBlank(viewDigest, "viewDigest");
+        requireNonNull(expiresAt, "expiresAt");
+        requireNonNull(authExpiresAt, "authExpiresAt");
+        if (!actor.tenantId().equals(tenantId)) {
+            throw new BookingAgentException(404, "OUT_OF_SCOPE", "cross-tenant authorizeConfirm rejected");
+        }
+
+        Instant truncExp = CanonicalHoldPlan.truncateToMicros(expiresAt);
+        String reqDigest = computeAuthConfirmRequestDigest(tenantId, actor.id(), execRunId, actionId,
+            holdId, providedConfirmDigestC, viewDigest, truncExp);
+
+
+        return authorizeConfirmInTx(actor, tenantId, execRunId, commandId, actionId, holdId, providedConfirmDigestC, viewDigest, expiresAt, authExpiresAt, ctx, reqDigest, truncExp);
+    }
+
+    CancelExecutionResult cancelExecutionRunInTx(Actor actor, UUID tenantId, UUID execRunId, String commandId, boolean isReject, IdentityService.PatientHoldContext ctx) {
+        if (!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())
+            throw new IllegalStateException("requires patient root transaction");
+                JdbcTemplate txJdbc = ctx.jdbc();
+                Self self = ctx.identity();
+
+                JobRow job = lockJob(txJdbc, tenantId, execRunId);
+                ExecRunRow run = loadExecRunForPatient(txJdbc, tenantId, self, execRunId, true);
+
+                if (run.bookingStage() == BookingStage.BOOKED && run.bookedAppointmentId() != null) {
+                    return new CancelExecutionResult(execRunId, false, "ALREADY_BOOKED_PROTECTED",
+                        BookingStage.BOOKED, null, run.bookedAppointmentId());
+                }
+                Optional<UUID> committedAppt = findCommittedConfirmAppointmentForRun(txJdbc, tenantId, self.principalId(), execRunId);
+                if (committedAppt.isPresent()) {
+                    return new CancelExecutionResult(execRunId, false, "ALREADY_BOOKED_PROTECTED",
+                        BookingStage.BOOKED, null, committedAppt.get());
+                }
+                if (run.bookingStage() == BookingStage.CANCELLED || run.bookingStage() == BookingStage.REJECTED) {
+                    return new CancelExecutionResult(execRunId, true, "ALREADY_" + run.bookingStage().name(),
+                        run.bookingStage(), null, null);
+                }
+
+                long nextFence = job.fence() + 1;
+                txJdbc.update("""
+                    UPDATE agent_run_job
+                    SET state = 'DONE', owner = NULL, lease_until = NULL, fence = ?, updated_at = clock_timestamp()
+                    WHERE tenant_id = ? AND run_id = ?
+                    """, nextFence, tenantId, execRunId);
+
+                txJdbc.update("""
+                    UPDATE agent_booking_action
+                    SET status = ?, updated_at = clock_timestamp()
+                    WHERE tenant_id = ? AND run_id = ? AND status = 'AUTHORIZED'
+                    """, isReject ? "REJECTED" : "REVOKED", tenantId, execRunId);
+                txJdbc.update("""
+                    UPDATE agent_tool_execution
+                    SET status = 'CANCELLED', fence = ?, updated_at = clock_timestamp()
+                    WHERE tenant_id = ? AND run_id = ? AND status = 'INTENT'
+                    """, nextFence, tenantId, execRunId);
+
+                UUID releasedHoldId = null;
+                Optional<UUID> ownHoldIdOpt = findCommittedHoldForRun(txJdbc, tenantId, self.principalId(), execRunId);
+                if (ownHoldIdOpt.isPresent()) {
+                    UUID ownHoldId = ownHoldIdOpt.get();
+                    HoldDbRow hold = loadHoldForPatient(txJdbc, tenantId, self, ownHoldId, true);
+                    if ("CONFIRMED".equals(hold.state())) {
+                        Optional<ExternalConfirmRow> ext = queryExternalConfirmedAppointmentInTx(txJdbc, tenantId, self.patientId(), run.orderId(), ownHoldId);
+                        return new CancelExecutionResult(execRunId, false, "ALREADY_BOOKED_PROTECTED",
+                            BookingStage.BOOKED, null, ext.map(ExternalConfirmRow::appointmentId).orElse(null));
+                    }
+                    if ("HELD".equals(hold.state())) {
+                        String reason = isReject ? "AGENT_CONFIRM_REJECTED" : "AGENT_RUN_CANCELLED";
+                        ReleaseOutcome out = holdExpiryService.releaseHoldInTx(
+                            txJdbc, tenantId, hold.holdId(), hold.version(), false, "REVOKED", reason, null);
+                        if (out == ReleaseOutcome.RELEASED) {
+                            releasedHoldId = hold.holdId();
+                            TrustedContextKey k = new TrustedContextKey(tenantId, self.principalId(), self.patientId(), run.sessionId(), execRunId);
+                            String relActionId = "release:" + commandId;
+                            String relOpKey = AgentBookingAuthStateMachine.computeWriteOperationKeyV1(k, ActionType.RELEASE_OWN_HOLD, relActionId);
+                            UUID relBookingKey = UUID.randomUUID();
+                            InitialCkptRef initRef = loadSourceRefFromCheckpoint(txJdbc, tenantId, execRunId);
+                            String relDigest = IdentityService.digest("REL:" + hold.holdId() + ":" + reason);
+                            String relPayload = toJson(Map.of("holdId", hold.holdId().toString(), "targetState", "REVOKED", "reason", reason));
+
+                            txJdbc.update("""
+                                INSERT INTO agent_tool_execution(
+                                    tenant_id, run_id, action_id, operation_key, tool_name, input_digest,
+                                    ir_version, context_digest, status, attempt, fence, booking_key,
+                                    result_ref, result_digest, result_payload)
+                                VALUES (?,?,?,?,'RELEASE_OWN_HOLD',?,?,?,'VERIFIED',1,?,?,?, ?, ?::jsonb)
+                                """,
+                                tenantId, execRunId, relActionId, relOpKey, relDigest,
+                                initRef.sourceRef().irVersion(), hold.planDigest(), nextFence, relBookingKey,
+                                "hold_revoked:" + hold.holdId(), relDigest, relPayload);
+
+                            txJdbc.update("""
+                                INSERT INTO agent_booking_action(
+                                    tenant_id, run_id, action_id, stage_version, source_run_id, principal_id, patient_id,
+                                    order_id, order_revision, action_type, command_id, request_digest,
+                                    plan_id, hold_id, binding_digest, view_digest, expires_at,
+                                    status, consumed_at, operation_key, booking_key, result_ref)
+                                VALUES (?,?,?,?,?,?,?,?,?,'RELEASE_OWN_HOLD',?,?,?,?,?,?,clock_timestamp(),'CONSUMED',clock_timestamp(),?,?,?)
+                                """,
+                                tenantId, execRunId, relActionId, run.stageVersion(), run.sourceRunId(),
+                                self.principalId(), self.patientId(), run.orderId(), run.orderRevision(),
+                                "rel:" + commandId, relDigest, hold.planId(), hold.holdId(), relDigest, relDigest,
+                                relOpKey, relBookingKey, "hold_revoked:" + hold.holdId());
+                        }
+                    }
+                }
+
+                BookingStage terminalStage = isReject ? BookingStage.REJECTED : BookingStage.CANCELLED;
+                String terminalPhase = terminalStage.name();
+                long nextStageVer = run.stageVersion() + 1;
+                long nextSeq = run.headSeq() + 1;
+                String prevDigest = loadCheckpointDigest(txJdbc, tenantId, execRunId, run.checkpointSeq());
+                InitialCkptRef initRef = loadSourceRefFromCheckpoint(txJdbc, tenantId, execRunId);
+
+                txJdbc.update("""
+                    UPDATE agent_run
+                    SET phase = ?, booking_stage = ?, outcome_code = ?,
+                        stage_version = ?, run_version = run_version + 1,
+                        head_seq = ?, checkpoint_seq = ?, updated_at = clock_timestamp()
+                    WHERE tenant_id = ? AND id = ?
+                    """, terminalPhase, terminalStage.name(),
+                    releasedHoldId != null ? terminalPhase + "_HOLD_REVOKED" : terminalPhase,
+                    nextStageVer, nextSeq, nextSeq, tenantId, execRunId);
+
+                Map<String, Object> ckpt = new LinkedHashMap<>();
+                ckpt.put("stage", terminalStage.name());
+                ckpt.put("stageVersion", nextStageVer);
+                ckpt.put("sourceRunId", run.sourceRunId().toString());
+                ckpt.put("irVersion", initRef.sourceRef().irVersion());
+                ckpt.put("irDigest", initRef.sourceRef().irDigest());
+                ckpt.put("policyDigest", initRef.sourceRef().policyDigest());
+                if (releasedHoldId != null) ckpt.put("releasedHoldId", releasedHoldId.toString());
+                appendEventAndCheckpointInTx(txJdbc, tenantId, execRunId, nextSeq, terminalPhase,
+                    commandId, IdentityService.digest(terminalPhase + ":" + commandId),
+                    releasedHoldId != null ? "hold_revoked:" + releasedHoldId : terminalPhase, ckpt, prevDigest);
+
+                return new CancelExecutionResult(execRunId, true,
+                    releasedHoldId != null ? "RELEASED_OWN_HOLD" : terminalPhase,
+                    terminalStage, releasedHoldId, null);
+    }
+
 }

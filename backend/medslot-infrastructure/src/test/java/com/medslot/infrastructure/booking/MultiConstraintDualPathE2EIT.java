@@ -611,11 +611,18 @@ class MultiConstraintDualPathE2EIT {
         assertFalse(cRes.projectionStats().fPathUsed());
         assertEquals(SolveStatus.FEASIBLE, cRes.tiered().report().status());
 
-        // E2. Real Hold -> advances occupancy_day_version to 1 & emits UnitDayPlanChanged!
-        TrustedCandidatePlan plan = cRes.selectPlan(cRes.verifiedCandidates().getFirst(), actorA.id(), Duration.ofMinutes(5));
-        var holdSvc = new InternalBookingHoldService(ds, identity,
-            (t, id) -> Optional.of(plan), new HoldPolicy(Duration.ofSeconds(120), 2));
-        holdSvc.createHold(actorA, tenantId, new HoldCommand(plan.planId(), CanonicalHoldPlan.planDigest(plan), UUID.randomUUID()));
+        // E2. Real Hold via persisted SchedulePlanService (D-M08-06 §2.3) -> advances occupancy_day_version to 1 & emits UnitDayPlanChanged!
+        var planSvc = new SchedulePlanService(ds, identity, null);
+        var genPlans = planSvc.generatePlans(actorA, tenantId, ord, 1L, winStart, winEnd,
+            PatientConstraintInput.unconstrained(ZoneOffset.UTC, 2), RoutingMode.AUTO);
+        assertFalse(genPlans.plans().isEmpty(), "Persisted SchedulePlanService must generate >=1 plan");
+        var persistedPlan = genPlans.plans().getFirst();
+        var holdSvc = planSvc.holdService();
+        // Negative control: unpersisted random planId MUST still be rejected!
+        assertThrows(CanonicalHoldPlan.HoldException.class, () ->
+            holdSvc.createHold(actorA, tenantId, new HoldCommand(UUID.randomUUID(), persistedPlan.planDigest(), UUID.randomUUID())),
+            "Unpersisted schedule_plan MUST be rejected by InternalBookingHoldService!");
+        holdSvc.createHold(actorA, tenantId, new HoldCommand(persistedPlan.planId(), persistedPlan.planDigest(), UUID.randomUUID()));
 
         // E3. Outbox lease fencing (stale claimer rejected, token2 wins) & unroutable ReturnListener!
         List<Claim> claim1 = pipeline.deliveryStore().claimForTenantAndEventType(

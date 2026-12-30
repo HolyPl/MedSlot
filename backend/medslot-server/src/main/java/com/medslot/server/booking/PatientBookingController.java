@@ -52,9 +52,11 @@ public class PatientBookingController {
     private static final CacheControl NO_STORE = CacheControl.noStore();
 
     private final SchedulePlanService service;
+    private final com.medslot.infrastructure.notification.SolveProgressService progress;
+    @org.springframework.beans.factory.annotation.Value("${medslot.progress-retry.enabled:true}") private boolean progressEnabled;
 
-    public PatientBookingController(SchedulePlanService service) {
-        this.service = service;
+    public PatientBookingController(SchedulePlanService service,com.medslot.infrastructure.notification.SolveProgressService progress) {
+        this.service = service;this.progress=progress;
     }
 
     @Schema(name = "BookingWindowInterval")
@@ -120,8 +122,10 @@ public class PatientBookingController {
     public record BookingErrorDoc(
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED, description = "稳定业务错误码") String code,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED, description = "脱敏错误原因说明") String reason,
-        @Schema(requiredMode = Schema.RequiredMode.REQUIRED, description = "是否建议患者重新生成候选方案") boolean canReplan
-    ) {}
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED, description = "是否建议患者重新生成候选方案") boolean canReplan,
+        @Schema(description="冷却结束UTC；届时仍须重新验证", nullable=true) Instant retryAt,
+        @Schema(description="线下服务台指引标识", nullable=true) String assistance
+    ) { public BookingErrorDoc(String code,String reason,boolean canReplan){this(code,reason,canReplan,null,null);} }
 
     private static final Set<String> PLAN_ROOT_FIELDS = Set.of(
         "expectedRevision", "windowStart", "windowEnd", "topK", "constraints", "allowedSubstitutions");
@@ -156,9 +160,21 @@ public class PatientBookingController {
         @AuthenticationPrincipal Actor actor,
         @PathVariable UUID tenantId,
         @PathVariable UUID orderId,
-        @RequestBody JsonNode body
+        @RequestBody JsonNode body,
+        @io.swagger.v3.oas.annotations.Parameter(description="可选客户端随机UUID关联标识，仅本人进度，不改变同步协议；重复登记409",schema=@Schema(type="string",format="uuid"))
+        @RequestHeader(value="X-Progress-Id",required=false) String progressId
     ) {
         var parsed = parseGeneratePlans(body);
+        if(progressId!=null) {
+            if(!progressEnabled)throw new IllegalArgumentException("progress is disabled");
+            UUID stream=com.medslot.server.notification.ProgressRetryController.uuid(progressId);
+            try {
+                var result=progress.generate(actor,tenantId,orderId,stream,parsed.expectedRevision(),parsed.windowStart(),parsed.windowEnd(),parsed.constraints(),service);
+                return ResponseEntity.ok().cacheControl(NO_STORE).header("X-Progress-Id",stream.toString()).body(result);
+            } catch(org.springframework.dao.DataAccessException unavailable) {
+                throw new com.medslot.infrastructure.notification.PatientNotificationService.NoticeException(503,"PROGRESS_UNAVAILABLE");
+            }
+        }
         GeneratePlansResult result = service.generatePlans(
             actor, tenantId, orderId, parsed.expectedRevision(), parsed.windowStart(), parsed.windowEnd(), parsed.constraints());
         return ResponseEntity.ok().cacheControl(NO_STORE).body(result);
@@ -419,6 +435,8 @@ public class PatientBookingController {
     @ExceptionHandler(HoldException.class)
     ResponseEntity<BookingErrorDoc> handleHoldException(HoldException ex) {
         return switch (ex.code()) {
+            case HOLD_COOLDOWN -> ResponseEntity.status(429).header("Retry-After",String.valueOf(Math.max(1,(java.time.Duration.between(Instant.now(),ex.retryAt()).toMillis()+999)/1000)))
+                .cacheControl(NO_STORE).body(new BookingErrorDoc(ex.code().name(),ex.getMessage(),false,ex.retryAt(),"OFFLINE_SERVICE_DESK"));
             case INVALID_INPUT -> ResponseEntity.status(HttpStatus.BAD_REQUEST)
                 .cacheControl(NO_STORE).body(new BookingErrorDoc(ex.code().name(), ex.getMessage(), false));
             case UNAUTHORIZED -> ResponseEntity.status(HttpStatus.FORBIDDEN)
@@ -434,6 +452,10 @@ public class PatientBookingController {
         };
     }
 
+    @ExceptionHandler(com.medslot.infrastructure.notification.PatientNotificationService.NoticeException.class)
+    ResponseEntity<BookingErrorDoc> progressError(com.medslot.infrastructure.notification.PatientNotificationService.NoticeException e) {
+        return ResponseEntity.status(e.status()).cacheControl(NO_STORE).body(new BookingErrorDoc(e.code(),e.code(),false));
+    }
     @ExceptionHandler(IllegalArgumentException.class)
     ResponseEntity<BookingErrorDoc> handleBadRequest(IllegalArgumentException ex) {
         return ResponseEntity.status(HttpStatus.BAD_REQUEST)
@@ -455,7 +477,7 @@ public class PatientBookingController {
     ResponseEntity<BookingErrorDoc> handleUnavailable(RuntimeException ex) {
         String code = ex instanceof DbPoolOverloadedException ? "DB_POOL_EXHAUSTED" : "SERVICE_UNAVAILABLE";
         return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
-            .cacheControl(NO_STORE).body(new BookingErrorDoc(code, ex.getMessage() == null ? "service unavailable" : ex.getMessage(), false));
+            .cacheControl(NO_STORE).body(new BookingErrorDoc(code,"service unavailable",false));
     }
 
     // --- Strict JSON parsing (rejects unknown fields, sub-microsecond timestamps, and client-supplied policy/budget) ---

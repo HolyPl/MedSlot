@@ -1,0 +1,1665 @@
+{
+  "POST /api/auth/login": {
+    "method": "POST",
+    "template": "/api/auth/login",
+    "roles": [
+      "ADMIN_A",
+      "ADMIN_B",
+      "PATIENT_P",
+      "PATIENT_Q",
+      "EXAM_STAFF"
+    ],
+    "scenarios": [
+      "登录A管理员",
+      "登录B管理员",
+      "登录患者P",
+      "登录患者Q",
+      "登录技师staff_01",
+      "技师恢复后重登",
+      "技师启用后重登",
+      "新密码重登200",
+      "原密码重登200"
+    ],
+    "expected": [
+      "200",
+      "200",
+      "200",
+      "200",
+      "200",
+      "200",
+      "200",
+      "200",
+      "200"
+    ],
+    "actual": [
+      "200",
+      "200",
+      "200",
+      "200",
+      "200",
+      "200",
+      "200",
+      "200",
+      "200"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{id}": {
+    "method": "GET",
+    "template": "/api/tenants/{id}",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "读A租户版本"
+    ],
+    "expected": [
+      "200"
+    ],
+    "actual": [
+      "200"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "PATCH /api/tenants/{id}": {
+    "method": "PATCH",
+    "template": "/api/tenants/{id}",
+    "roles": [
+      "ADMIN_A",
+      "ADMIN_B",
+      "PATIENT_P"
+    ],
+    "scenarios": [
+      "修改机构A名称",
+      "陈旧版本改机构名409",
+      "跨租户改机构名403",
+      "患者改机构名403",
+      "恢复机构A名称"
+    ],
+    "expected": [
+      "200",
+      "409",
+      "403",
+      "403",
+      "200"
+    ],
+    "actual": [
+      "200",
+      "409",
+      "403",
+      "403",
+      "200"
+    ],
+    "codes": [
+      "Forbidden"
+    ],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/departments": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/departments",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "分页查科室列表"
+    ],
+    "expected": [
+      "200"
+    ],
+    "actual": [
+      "200"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/departments/by-code/{code}": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/departments/by-code/{code}",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "按编码查科室"
+    ],
+    "expected": [
+      "200"
+    ],
+    "actual": [
+      "200"
+    ],
+    "codes": [
+      "int-rad"
+    ],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/departments/{id}": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/departments/{id}",
+    "roles": [
+      "ADMIN_A",
+      "EXAM_STAFF"
+    ],
+    "scenarios": [
+      "查科室详情",
+      "技师可读所属科室",
+      "停用账号后旧令牌401"
+    ],
+    "expected": [
+      "200",
+      "200",
+      "401"
+    ],
+    "actual": [
+      "200",
+      "200",
+      "401"
+    ],
+    "codes": [
+      "int-rad",
+      "Unauthorized"
+    ],
+    "notes": [],
+    "ok": true
+  },
+  "PATCH /api/tenants/{tenantId}/departments/{id}": {
+    "method": "PATCH",
+    "template": "/api/tenants/{tenantId}/departments/{id}",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "更新科室名称",
+      "陈旧版本改科室409",
+      "恢复科室名称"
+    ],
+    "expected": [
+      "200",
+      "409",
+      "200"
+    ],
+    "actual": [
+      "200",
+      "409",
+      "200"
+    ],
+    "codes": [
+      "int-rad"
+    ],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/accounts": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/accounts",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "分页查账号目录"
+    ],
+    "expected": [
+      "200"
+    ],
+    "actual": [
+      "200"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/accounts/{id}": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/accounts/{id}",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "查管理员账号详情"
+    ],
+    "expected": [
+      "200"
+    ],
+    "actual": [
+      "200"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "PATCH /api/tenants/{tenantId}/accounts/{id}": {
+    "method": "PATCH",
+    "template": "/api/tenants/{tenantId}/accounts/{id}",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "停用唯一ADMIN被拒409",
+      "停用技师账号",
+      "恢复技师账号"
+    ],
+    "expected": [
+      "409",
+      "200",
+      "200"
+    ],
+    "actual": [
+      "409",
+      "200",
+      "200"
+    ],
+    "codes": [],
+    "notes": [
+      "last-admin-protected"
+    ],
+    "ok": true
+  },
+  "PUT /api/tenants/{tenantId}/accounts/{id}/roles": {
+    "method": "PUT",
+    "template": "/api/tenants/{tenantId}/accounts/{id}/roles",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "降权唯一ADMIN被拒409",
+      "赋予技师ADMIN+EXAM_STAFF",
+      "恢复技师仅EXAM_STAFF"
+    ],
+    "expected": [
+      "400/409",
+      "200",
+      "200"
+    ],
+    "actual": [
+      "400",
+      "200",
+      "200"
+    ],
+    "codes": [],
+    "notes": [
+      "last-admin-role-protected"
+    ],
+    "ok": true
+  },
+  "PUT /api/tenants/{tenantId}/accounts/{id}/password": {
+    "method": "PUT",
+    "template": "/api/tenants/{tenantId}/accounts/{id}/password",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "重设技师账号密码",
+      "恢复技师原密码"
+    ],
+    "expected": [
+      "200",
+      "200"
+    ],
+    "actual": [
+      "200",
+      "200"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/departments/{departmentId}/staff": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/departments/{departmentId}/staff",
+    "roles": [
+      "ADMIN_A",
+      "EXAM_STAFF"
+    ],
+    "scenarios": [
+      "查技师列表",
+      "技师越权查列表403"
+    ],
+    "expected": [
+      "200",
+      "403"
+    ],
+    "actual": [
+      "200",
+      "403"
+    ],
+    "codes": [
+      "Forbidden"
+    ],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/departments/{departmentId}/staff/by-code/{code}": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/departments/{departmentId}/staff/by-code/{code}",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "按编码查技师"
+    ],
+    "expected": [
+      "200"
+    ],
+    "actual": [
+      "200"
+    ],
+    "codes": [
+      "int-st1"
+    ],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/departments/{departmentId}/staff/{id}": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/departments/{departmentId}/staff/{id}",
+    "roles": [
+      "ADMIN_A",
+      "EXAM_STAFF"
+    ],
+    "scenarios": [
+      "管理员查技师详情",
+      "技师查本人详情",
+      "技师越权读同事403",
+      "技师停用后旧会话401"
+    ],
+    "expected": [
+      "200",
+      "200",
+      "403",
+      "401"
+    ],
+    "actual": [
+      "200",
+      "200",
+      "403",
+      "401"
+    ],
+    "codes": [
+      "int-st1",
+      "Unauthorized"
+    ],
+    "notes": [],
+    "ok": true
+  },
+  "PATCH /api/tenants/{tenantId}/departments/{departmentId}/staff/{id}": {
+    "method": "PATCH",
+    "template": "/api/tenants/{tenantId}/departments/{departmentId}/staff/{id}",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "编辑技师姓名",
+      "恢复技师姓名"
+    ],
+    "expected": [
+      "200",
+      "200"
+    ],
+    "actual": [
+      "200",
+      "200"
+    ],
+    "codes": [
+      "int-st1"
+    ],
+    "notes": [],
+    "ok": true
+  },
+  "POST /api/tenants/{tenantId}/departments/{departmentId}/staff": {
+    "method": "POST",
+    "template": "/api/tenants/{tenantId}/departments/{departmentId}/staff",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "创建同事技师用于边界检查"
+    ],
+    "expected": [
+      "201"
+    ],
+    "actual": [
+      "201"
+    ],
+    "codes": [
+      "int2-st-a6f909"
+    ],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/departments/{departmentId}/staff/{id}/status": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/departments/{departmentId}/staff/{id}/status",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "查技师启停状态"
+    ],
+    "expected": [
+      "200"
+    ],
+    "actual": [
+      "200"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "PATCH /api/tenants/{tenantId}/departments/{departmentId}/staff/{id}/status": {
+    "method": "PATCH",
+    "template": "/api/tenants/{tenantId}/departments/{departmentId}/staff/{id}/status",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "停用技师档案",
+      "恢复技师档案"
+    ],
+    "expected": [
+      "200",
+      "200"
+    ],
+    "actual": [
+      "200",
+      "200"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/departments/{departmentId}/staff/{staffId}/resource": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/departments/{departmentId}/staff/{staffId}/resource",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "验证停用技师后assignable=false",
+      "查人员资源"
+    ],
+    "expected": [
+      "200",
+      "200"
+    ],
+    "actual": [
+      "200",
+      "200"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/staff/{staffId}/account": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/staff/{staffId}/account",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "查技师账号关联"
+    ],
+    "expected": [
+      "200"
+    ],
+    "actual": [
+      "200"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/patients": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/patients",
+    "roles": [
+      "ADMIN_A",
+      "EXAM_STAFF"
+    ],
+    "scenarios": [
+      "查患者列表",
+      "技师越权查患者列表403"
+    ],
+    "expected": [
+      "200",
+      "403"
+    ],
+    "actual": [
+      "200",
+      "403"
+    ],
+    "codes": [
+      "Forbidden"
+    ],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/patients/by-code/{code}": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/patients/by-code/{code}",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "按编码查患者P"
+    ],
+    "expected": [
+      "200"
+    ],
+    "actual": [
+      "200"
+    ],
+    "codes": [
+      "int-pat-p"
+    ],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/patients/{id}": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/patients/{id}",
+    "roles": [
+      "ADMIN_A",
+      "PATIENT_Q"
+    ],
+    "scenarios": [
+      "查患者P详情",
+      "患者Q越权读患者P403"
+    ],
+    "expected": [
+      "200",
+      "403"
+    ],
+    "actual": [
+      "200",
+      "403"
+    ],
+    "codes": [
+      "int-pat-p"
+    ],
+    "notes": [],
+    "ok": true
+  },
+  "PATCH /api/tenants/{tenantId}/patients/{id}": {
+    "method": "PATCH",
+    "template": "/api/tenants/{tenantId}/patients/{id}",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "修改患者P姓名",
+      "恢复患者P姓名"
+    ],
+    "expected": [
+      "200",
+      "200"
+    ],
+    "actual": [
+      "200",
+      "200"
+    ],
+    "codes": [
+      "int-pat-p"
+    ],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/patients/{patientId}/account": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/patients/{patientId}/account",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "查患者P账号"
+    ],
+    "expected": [
+      "200"
+    ],
+    "actual": [
+      "200"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/patients/me": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/patients/me",
+    "roles": [
+      "PATIENT_P",
+      "PATIENT_Q"
+    ],
+    "scenarios": [
+      "患者P查本人档案",
+      "改密后旧令牌401"
+    ],
+    "expected": [
+      "200",
+      "401"
+    ],
+    "actual": [
+      "200",
+      "401"
+    ],
+    "codes": [
+      "int-pat-p",
+      "Unauthorized"
+    ],
+    "notes": [],
+    "ok": true
+  },
+  "PUT /api/tenants/{tenantId}/patients/me/password": {
+    "method": "PUT",
+    "template": "/api/tenants/{tenantId}/patients/me/password",
+    "roles": [
+      "PATIENT_Q"
+    ],
+    "scenarios": [
+      "错原密码改密401",
+      "新旧相同改密400",
+      "患者Q合法改密204",
+      "恢复患者Q原密码"
+    ],
+    "expected": [
+      "401",
+      "400",
+      "204",
+      "204"
+    ],
+    "actual": [
+      "401",
+      "400",
+      "204",
+      "204"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/departments/{departmentId}/equipment": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/departments/{departmentId}/equipment",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "查设备列表"
+    ],
+    "expected": [
+      "200"
+    ],
+    "actual": [
+      "200"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/departments/{departmentId}/equipment/by-code/{code}": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/departments/{departmentId}/equipment/by-code/{code}",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "按编码查设备"
+    ],
+    "expected": [
+      "200"
+    ],
+    "actual": [
+      "200"
+    ],
+    "codes": [
+      "int-ct1"
+    ],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/departments/{departmentId}/equipment/{id}": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/departments/{departmentId}/equipment/{id}",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "查设备详情"
+    ],
+    "expected": [
+      "200"
+    ],
+    "actual": [
+      "200"
+    ],
+    "codes": [
+      "int-ct1"
+    ],
+    "notes": [],
+    "ok": true
+  },
+  "PATCH /api/tenants/{tenantId}/departments/{departmentId}/equipment/{id}": {
+    "method": "PATCH",
+    "template": "/api/tenants/{tenantId}/departments/{departmentId}/equipment/{id}",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "修改设备名称",
+      "恢复设备名称"
+    ],
+    "expected": [
+      "200",
+      "200"
+    ],
+    "actual": [
+      "200",
+      "200"
+    ],
+    "codes": [
+      "int-ct1"
+    ],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/departments/{departmentId}/equipment/{id}/capabilities": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/departments/{departmentId}/equipment/{id}/capabilities",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "查设备能力"
+    ],
+    "expected": [
+      "200"
+    ],
+    "actual": [
+      "200"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/departments/{departmentId}/rooms": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/departments/{departmentId}/rooms",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "查检查室列表"
+    ],
+    "expected": [
+      "200"
+    ],
+    "actual": [
+      "200"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/departments/{departmentId}/rooms/by-code/{code}": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/departments/{departmentId}/rooms/by-code/{code}",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "按编码查检查室"
+    ],
+    "expected": [
+      "200"
+    ],
+    "actual": [
+      "200"
+    ],
+    "codes": [
+      "int-rm1"
+    ],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/departments/{departmentId}/rooms/{id}": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/departments/{departmentId}/rooms/{id}",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "查检查室详情"
+    ],
+    "expected": [
+      "200"
+    ],
+    "actual": [
+      "200"
+    ],
+    "codes": [
+      "int-rm1"
+    ],
+    "notes": [],
+    "ok": true
+  },
+  "PATCH /api/tenants/{tenantId}/departments/{departmentId}/rooms/{id}": {
+    "method": "PATCH",
+    "template": "/api/tenants/{tenantId}/departments/{departmentId}/rooms/{id}",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "编辑检查室名称",
+      "恢复检查室名称"
+    ],
+    "expected": [
+      "200",
+      "200"
+    ],
+    "actual": [
+      "200",
+      "200"
+    ],
+    "codes": [
+      "int-rm1"
+    ],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/departments/{departmentId}/rooms/{id}/compatible-equipment": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/departments/{departmentId}/rooms/{id}/compatible-equipment",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "查房间兼容设备"
+    ],
+    "expected": [
+      "200"
+    ],
+    "actual": [
+      "200"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/departments/{departmentId}/rooms/{id}/supported-exam-items": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/departments/{departmentId}/rooms/{id}/supported-exam-items",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "查房间支持项目"
+    ],
+    "expected": [
+      "200"
+    ],
+    "actual": [
+      "200"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "PUT /api/tenants/{tenantId}/departments/{departmentId}/staff/{staffId}/resource": {
+    "method": "PUT",
+    "template": "/api/tenants/{tenantId}/departments/{departmentId}/staff/{staffId}/resource",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "更新人员资源类型为DOCTOR",
+      "恢复人员资源类型为TECHNICIAN"
+    ],
+    "expected": [
+      "200",
+      "200"
+    ],
+    "actual": [
+      "200",
+      "200"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/departments/{departmentId}/staff/{staffId}/resource/qualifications": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/departments/{departmentId}/staff/{staffId}/resource/qualifications",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "查技师资质"
+    ],
+    "expected": [
+      "200"
+    ],
+    "actual": [
+      "200"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "POST /api/tenants/{tenantId}/consumables": {
+    "method": "POST",
+    "template": "/api/tenants/{tenantId}/consumables",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "创建正库存耗材(initialQuantity=2)"
+    ],
+    "expected": [
+      "201"
+    ],
+    "actual": [
+      "201"
+    ],
+    "codes": [
+      "int2-dye-a6f909"
+    ],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/consumables/{id}": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/consumables/{id}",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "查耗材详情"
+    ],
+    "expected": [
+      "200"
+    ],
+    "actual": [
+      "200"
+    ],
+    "codes": [
+      "int2-dye-a6f909"
+    ],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/exam-items": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/exam-items",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "查检查项目列表"
+    ],
+    "expected": [
+      "200"
+    ],
+    "actual": [
+      "200"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/exam-items/by-code/{code}": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/exam-items/by-code/{code}",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "按编码查检查项目"
+    ],
+    "expected": [
+      "200"
+    ],
+    "actual": [
+      "200"
+    ],
+    "codes": [
+      "int-ct-chest"
+    ],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/exam-items/{id}": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/exam-items/{id}",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "查检查项目详情",
+      "读exam_id当前版本准备发新版规则"
+    ],
+    "expected": [
+      "200",
+      "200"
+    ],
+    "actual": [
+      "200",
+      "200"
+    ],
+    "codes": [
+      "int-ct-chest"
+    ],
+    "notes": [],
+    "ok": true
+  },
+  "POST /api/tenants/{tenantId}/exam-items": {
+    "method": "POST",
+    "template": "/api/tenants/{tenantId}/exam-items",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "创建DAG前置项A",
+      "创建DAG后置项B"
+    ],
+    "expected": [
+      "201",
+      "201"
+    ],
+    "actual": [
+      "201",
+      "201"
+    ],
+    "codes": [
+      "int2-a-a6f909",
+      "int2-b-a6f909"
+    ],
+    "notes": [],
+    "ok": true
+  },
+  "PUT /api/tenants/{tenantId}/exam-items/{id}": {
+    "method": "PUT",
+    "template": "/api/tenants/{tenantId}/exam-items/{id}",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "更新检查项目A描述",
+      "微调描述以发布新规则版"
+    ],
+    "expected": [
+      "200",
+      "200"
+    ],
+    "actual": [
+      "200",
+      "200"
+    ],
+    "codes": [
+      "int2-a-a6f909",
+      "int-ct-chest"
+    ],
+    "notes": [],
+    "ok": true
+  },
+  "PUT /api/tenants/{tenantId}/exam-items/{examId}/consumables": {
+    "method": "PUT",
+    "template": "/api/tenants/{tenantId}/exam-items/{examId}/consumables",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "配置项目A耗材用量=1"
+    ],
+    "expected": [
+      "200"
+    ],
+    "actual": [
+      "200"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/exam-items/{examId}/consumables": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/exam-items/{examId}/consumables",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "查项目A耗材用量"
+    ],
+    "expected": [
+      "200"
+    ],
+    "actual": [
+      "200"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "PUT /api/tenants/{tenantId}/exam-items/{id}/dependencies": {
+    "method": "PUT",
+    "template": "/api/tenants/{tenantId}/exam-items/{id}/dependencies",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "配置DAG依赖B依赖A间隔300s",
+      "DAG循环依赖被拒400/409"
+    ],
+    "expected": [
+      "200",
+      "400/409"
+    ],
+    "actual": [
+      "200",
+      "409"
+    ],
+    "codes": [],
+    "notes": [
+      "dag-cycle-rejected"
+    ],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/exam-items/{id}/dependencies": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/exam-items/{id}/dependencies",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "查项目B依赖"
+    ],
+    "expected": [
+      "200"
+    ],
+    "actual": [
+      "200"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/exam-items/{examId}/booking-policy": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/exam-items/{examId}/booking-policy",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "查预约策略"
+    ],
+    "expected": [
+      "200"
+    ],
+    "actual": [
+      "200"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/exam-items/{id}/occupation-offsets": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/exam-items/{id}/occupation-offsets",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "查资源占用偏移"
+    ],
+    "expected": [
+      "200"
+    ],
+    "actual": [
+      "200"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/exam-items/{id}/resource-policy": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/exam-items/{id}/resource-policy",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "查资源组合策略"
+    ],
+    "expected": [
+      "200"
+    ],
+    "actual": [
+      "200"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/exam-items/{id}/resource-requirements": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/exam-items/{id}/resource-requirements",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "查资源需求"
+    ],
+    "expected": [
+      "200"
+    ],
+    "actual": [
+      "200"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/exam-items/{id}/service-duration": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/exam-items/{id}/service-duration",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "查服务时长"
+    ],
+    "expected": [
+      "200"
+    ],
+    "actual": [
+      "200"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/exam-items/{examId}/rules": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/exam-items/{examId}/rules",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "查已发布规则列表"
+    ],
+    "expected": [
+      "200"
+    ],
+    "actual": [
+      "200"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/exam-rules/{ruleRef}": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/exam-rules/{ruleRef}",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "查单条冻结规则"
+    ],
+    "expected": [
+      "200"
+    ],
+    "actual": [
+      "200"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/resources/{kind}/{id}/calendar/{date}": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/resources/{kind}/{id}/calendar/{date}",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "查设备日历",
+      "查EQUIPMENT日历d_g2",
+      "查ROOM日历d_g2",
+      "查STAFF日历d_g2"
+    ],
+    "expected": [
+      "200",
+      "200",
+      "200",
+      "200"
+    ],
+    "actual": [
+      "200",
+      "200",
+      "200",
+      "200"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/resources/{kind}/{resourceId}/capacity": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/resources/{kind}/{resourceId}/capacity",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "查设备容量"
+    ],
+    "expected": [
+      "200"
+    ],
+    "actual": [
+      "200"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/resources/{kind}/{resourceId}/daily-quotas/{date}": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/resources/{kind}/{resourceId}/daily-quotas/{date}",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "查设备日配额",
+      "查EQUIPMENT配额d_g2版本",
+      "查ROOM配额d_g2版本",
+      "查STAFF配额d_g2版本"
+    ],
+    "expected": [
+      "200",
+      "200",
+      "200",
+      "200"
+    ],
+    "actual": [
+      "200",
+      "200",
+      "200",
+      "200"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "PUT /api/tenants/{tenantId}/resources/{kind}/{id}/calendar/{date}": {
+    "method": "PUT",
+    "template": "/api/tenants/{tenantId}/resources/{kind}/{id}/calendar/{date}",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "配EQUIPMENT日历d_g2",
+      "配ROOM日历d_g2",
+      "配STAFF日历d_g2"
+    ],
+    "expected": [
+      "200",
+      "200",
+      "200"
+    ],
+    "actual": [
+      "200",
+      "200",
+      "200"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "PUT /api/tenants/{tenantId}/resources/{kind}/{resourceId}/daily-quotas/{date}": {
+    "method": "PUT",
+    "template": "/api/tenants/{tenantId}/resources/{kind}/{resourceId}/daily-quotas/{date}",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "配EQUIPMENT配额d_g2",
+      "配ROOM配额d_g2",
+      "配STAFF配额d_g2"
+    ],
+    "expected": [
+      "200",
+      "200",
+      "200"
+    ],
+    "actual": [
+      "200",
+      "200",
+      "200"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/resources/{kind}/{id}/safety": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/resources/{kind}/{id}/safety",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "查设备安全状态"
+    ],
+    "expected": [
+      "200"
+    ],
+    "actual": [
+      "200"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "PUT /api/tenants/{tenantId}/resources/{kind}/{id}/maintenance": {
+    "method": "PUT",
+    "template": "/api/tenants/{tenantId}/resources/{kind}/{id}/maintenance",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "添加09:00-10:00维护窗",
+      "清除维护窗"
+    ],
+    "expected": [
+      "200",
+      "200"
+    ],
+    "actual": [
+      "200",
+      "200"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "POST /api/tenants/{tenantId}/exam-orders/{orderId}/plans": {
+    "method": "POST",
+    "template": "/api/tenants/{tenantId}/exam-orders/{orderId}/plans",
+    "roles": [
+      "PATIENT_Q"
+    ],
+    "scenarios": [
+      "验证维护窗真实排斥09:00-10:00候选",
+      "旧修订号1调plans被拒409"
+    ],
+    "expected": [
+      "200",
+      "409"
+    ],
+    "actual": [
+      "200",
+      "409"
+    ],
+    "codes": [
+      "STALE"
+    ],
+    "notes": [
+      "stale-order-revision"
+    ],
+    "ok": true
+  },
+  "PUT /api/tenants/{tenantId}/resources/{kind}/{id}/operating-status": {
+    "method": "PUT",
+    "template": "/api/tenants/{tenantId}/resources/{kind}/{id}/operating-status",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "置设备UNAVAILABLE",
+      "设备置RECOVERY_PENDING",
+      "恢复设备AVAILABLE"
+    ],
+    "expected": [
+      "200",
+      "200",
+      "200"
+    ],
+    "actual": [
+      "200",
+      "200",
+      "200"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "POST /api/tenants/{tenantId}/holds": {
+    "method": "POST",
+    "template": "/api/tenants/{tenantId}/holds",
+    "roles": [
+      "PATIENT_Q"
+    ],
+    "scenarios": [
+      "设备停机阻断旧Plan预占409"
+    ],
+    "expected": [
+      "409"
+    ],
+    "actual": [
+      "409"
+    ],
+    "codes": [
+      "STALE"
+    ],
+    "notes": [
+      "unavailable-blocks-hold"
+    ],
+    "ok": true
+  },
+  "GET /api/tenants/{tenantId}/exam-orders/{orderId}": {
+    "method": "GET",
+    "template": "/api/tenants/{tenantId}/exam-orders/{orderId}",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "读ord_q获取itemId与ruleRef"
+    ],
+    "expected": [
+      "200"
+    ],
+    "actual": [
+      "200"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "POST /api/tenants/{tenantId}/resource-search": {
+    "method": "POST",
+    "template": "/api/tenants/{tenantId}/resource-search",
+    "roles": [
+      "ADMIN_A",
+      "PATIENT_Q"
+    ],
+    "scenarios": [
+      "ADMIN诊断检索(非承诺)",
+      "患者调用诊断检索被拒403"
+    ],
+    "expected": [
+      "200",
+      "403"
+    ],
+    "actual": [
+      "200",
+      "403"
+    ],
+    "codes": [
+      "Forbidden"
+    ],
+    "notes": [],
+    "ok": true
+  },
+  "POST /api/tenants/{tenantId}/exam-orders": {
+    "method": "POST",
+    "template": "/api/tenants/{tenantId}/exam-orders",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "建rule-refresh测试单"
+    ],
+    "expected": [
+      "201"
+    ],
+    "actual": [
+      "201"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "POST /api/tenants/{tenantId}/exam-items/{examId}/rules": {
+    "method": "POST",
+    "template": "/api/tenants/{tenantId}/exam-items/{examId}/rules",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "发布规则新版准备刷新"
+    ],
+    "expected": [
+      "201"
+    ],
+    "actual": [
+      "201"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  },
+  "POST /api/tenants/{tenantId}/exam-orders/{orderId}/rule-refresh": {
+    "method": "POST",
+    "template": "/api/tenants/{tenantId}/exam-orders/{orderId}/rule-refresh",
+    "roles": [
+      "ADMIN_A"
+    ],
+    "scenarios": [
+      "刷新任务单规则版本"
+    ],
+    "expected": [
+      "200"
+    ],
+    "actual": [
+      "200"
+    ],
+    "codes": [],
+    "notes": [],
+    "ok": true
+  }
+}

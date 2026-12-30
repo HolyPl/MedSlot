@@ -33,7 +33,8 @@ public class ApiDocumentation {
                     || type.startsWith("Entry") || type.startsWith("Offer")
                     || type.startsWith("AcceptOffer") || type.startsWith("DeclineOffer") || type.startsWith("WithdrawEntry")
                     || type.startsWith("Plan") || type.startsWith("Hold") || type.startsWith("Confirm")
-                    || type.startsWith("Appointment") || type.equals("TaskSummary")) return;
+                    || type.startsWith("Appointment") || type.equals("TaskSummary")
+                    || type.startsWith("AgentRo") || type.startsWith("Safe")) return;
                 if(schema.getProperties()==null) return;
                 schema.getProperties().forEach((field,value)-> {
                     Schema<?> prop=(Schema<?>)value;
@@ -90,6 +91,7 @@ public class ApiDocumentation {
             op.setSecurity(login ? List.of() : List.of(new SecurityRequirement().addList("bearerAuth")));
             // D-owned resource-search and D-M04-01/02 patient-booking endpoints keep their own @Operation/@ApiResponses semantics.
             if(path.equals("/api/tenants/{tenantId}/resource-search")
+                || path.startsWith("/api/tenants/{tenantId}/operations/")
                 || path.equals("/api/tenants/{tenantId}/exam-orders/{orderId}/plans")
                 || path.equals("/api/tenants/{tenantId}/holds")
                 || path.equals("/api/tenants/{tenantId}/holds/{holdId}")
@@ -100,7 +102,8 @@ public class ApiDocumentation {
                 || path.equals("/api/tenants/{tenantId}/appointments/{appointmentId}/cancel")
                 || path.equals("/api/tenants/{tenantId}/appointments/{appointmentId}/reschedule")
                 || path.equals("/api/tenants/{tenantId}/booking-operations/{operationType}")
-                || path.startsWith("/api/tenants/{tenantId}/waitlist/")) return;
+                || path.startsWith("/api/tenants/{tenantId}/waitlist/")
+                || path.startsWith("/api/tenants/{tenantId}/agent-runs")) return;
             op.setTags(List.of(path.contains("exam-items") || path.contains("/rooms") || path.contains("/equipment") || path.endsWith("/resource") || path.endsWith("/qualifications") ? "医疗资源与规则" : "机构与用户"));
             if(op.getSummary()==null)op.setSummary(method+" "+path);
             if(op.getDescription()==null)op.setDescription("以实际数据库为权威。"+(login?"获取不透明会话令牌。":"需要有效会话。")

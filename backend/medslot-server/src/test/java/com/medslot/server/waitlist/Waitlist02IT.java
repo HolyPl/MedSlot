@@ -61,8 +61,9 @@ import org.springframework.test.context.DynamicPropertySource;
  * 5. End-to-end F22-06 queue scale evaluation (10 / 100 / 1000) comparing PG vs Redis ZSet hint + PG full matching.
  * 6. Linux Docker real OR-Tools CP-SAT 5-item CHANGE waitlist test.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties="medslot.notice.worker.enabled=false")
 @ActiveProfiles({"identity", "dev-openapi"})
+@org.junit.jupiter.api.extension.ExtendWith(com.medslot.server.TestSweeperLifecycleExtension.class)
 class Waitlist02IT {
     private static final String SCHEMA = "d05_02_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
     private static final String PASS = "Str0ng!Pass1";
@@ -540,6 +541,9 @@ class Waitlist02IT {
         UUID offExp = claimAndProcessForTenant(waitlistService, envExp.tenantId()).createdOfferId();
         assertNotNull(offExp);
 
+        var notices=new com.medslot.infrastructure.notification.PatientNotificationService(identity.dataSource(),identity);
+        while(notices.drain("expiry-notice")>0){}
+        assertEquals("WAITLIST_INVITATION",db.queryForObject("SELECT kind FROM patient_notification WHERE tenant_id=? AND topic_id=?",String.class,envExp.tenantId(),offExp));
         // Force expire CHANGE offer & sweep -> delta released, original appointment & confirmed hold UNTOUCHED!
         db.update("UPDATE waitlist_offer SET created_at = clock_timestamp() - interval '10 seconds', expires_at = clock_timestamp() - interval '2 seconds' WHERE tenant_id=? AND id=?",
             envExp.tenantId(), offExp);
@@ -549,6 +553,10 @@ class Waitlist02IT {
         assertEquals(0, db.queryForObject("SELECT count(*) FROM booking_span_guard WHERE tenant_id=? AND source_kind='WAITLIST_DELTA'",
             Integer.class, envExp.tenantId()));
 
+        while(notices.drain("expiry-notice")>0){}
+        assertEquals(2,db.queryForObject("SELECT count(*) FROM patient_notification WHERE tenant_id=? AND topic_id=?",Integer.class,envExp.tenantId(),offExp));
+        assertEquals("WAITLIST_OFFER_EXPIRED",db.queryForObject("SELECT kind FROM patient_notification WHERE tenant_id=? AND topic_id=? ORDER BY topic_seq DESC LIMIT 1",String.class,envExp.tenantId(),offExp));
+        System.out.println("NOTICE_CHANGE_EXPIRY_PASS");
         // Ordinary cancel of source appointment revokes PENDING CHANGE offer atomically!
         var envLink = setupEnv("link", day, 120, 0);
         var lo1 = createOrder(envLink, envLink.patA());
@@ -900,6 +908,75 @@ class Waitlist02IT {
     // =========================================================================
     // Helpers
     // =========================================================================
+
+    @Test void overloadCooldownExcludesThreeRealSystemInvitations() {
+        LocalDate day=LocalDate.now(ZoneOffset.UTC).plusDays(9);var e=setupEnv("coolwl",day,120,0);
+        for(int n=0;n<3;n++){
+            var a=createOrder(e,e.patA());var booked=planHoldAndConfirm(e.tenantId(),a.orderId(),e.tokA(),e.ds0(),e.ds0().plusSeconds(1800));
+            var b=createOrder(e,e.patB());registerNewEntry(e,e.tokB(),b,day,e.ds0(),e.ds0().plusSeconds(1800));
+            cancelAppointment(e.tenantId(),booked.apptId(),e.tokA(),1);ingestLatestOutboxToWork(e.tenantId(),"ResourcesReleased");
+            UUID offer=null;String lastReason="none";
+            for(int attempt=0;attempt<16;attempt++){var next=waitlistService.claimNextWork(Duration.ofSeconds(15));if(next.isEmpty())break;var result=waitlistService.processClaimedWork(next.get());lastReason=result.stopReason();if(result.createdOfferId()!=null){offer=result.createdOfferId();break;}}
+            assertNotNull(offer,"iteration="+n+" lastReason="+lastReason);
+            UUID hold=db.queryForObject("SELECT hold_id FROM waitlist_offer WHERE tenant_id=? AND id=?",UUID.class,e.tenantId(),offer);
+            db.update("UPDATE booking_hold SET created_at=clock_timestamp()-interval '180 seconds',expires_at=clock_timestamp()-interval '60 seconds' WHERE tenant_id=? AND id=?",e.tenantId(),hold);
+            db.update("UPDATE waitlist_offer SET created_at=clock_timestamp()-interval '180 seconds',expires_at=clock_timestamp()-interval '60 seconds' WHERE tenant_id=? AND id=?",e.tenantId(),offer);
+            assertEquals(com.medslot.infrastructure.booking.HoldExpiryService.ReleaseOutcome.RELEASED,new com.medslot.infrastructure.booking.HoldExpiryService(identity.dataSource(),identity).releaseExpiredHold(e.tenantId(),hold,null));
+        }
+        assertEquals(3,db.queryForObject("SELECT count(*) FROM booking_hold h JOIN schedule_plan p ON p.tenant_id=h.tenant_id AND p.id=h.plan_id WHERE h.tenant_id=? AND h.patient_id=? AND h.state='EXPIRED' AND p.purpose='WAITLIST'",Integer.class,e.tenantId(),e.patB()));
+        var normal=createOrder(e,e.patB());var appointment=planHoldAndConfirm(e.tenantId(),normal.orderId(),e.tokB(),e.ds0(),e.ds0().plusSeconds(1800));assertNotNull(appointment.apptId());
+        System.out.println("D1001_WAITLIST naturalExpired=3 ordinaryConfirm=COMMITTED cooldownExcluded=true");
+    }
+
+    @Test void notificationNewOfferExpiryKeepsHistoricalInvitationSafe() {
+        LocalDate day=LocalDate.now(ZoneOffset.UTC).plusDays(9);
+        var e=setupEnv("notice-new",day,120,0);
+        var a=createOrder(e,e.patA());var booked=planHoldAndConfirm(e.tenantId(),a.orderId(),e.tokA(),e.ds0(),e.ds0().plusSeconds(1800));
+        var b=createOrder(e,e.patB());registerNewEntry(e,e.tokB(),b,day,e.ds0(),e.ds0().plusSeconds(1800));
+        cancelAppointment(e.tenantId(),booked.apptId(),e.tokA(),1);
+        ingestLatestOutboxToWork(e.tenantId(),"ResourcesReleased");
+        UUID offer=claimAndProcessForTenant(waitlistService,e.tenantId()).createdOfferId();assertNotNull(offer);
+        var notices=new com.medslot.infrastructure.notification.PatientNotificationService(identity.dataSource(),identity);
+        while(notices.drain("new-expiry")>0){}
+        UUID hold=db.queryForObject("SELECT hold_id FROM waitlist_offer WHERE tenant_id=? AND id=?",UUID.class,e.tenantId(),offer);
+        db.update("UPDATE booking_hold SET created_at=clock_timestamp()-interval '10 seconds',expires_at=clock_timestamp()-interval '2 seconds' WHERE tenant_id=? AND id=?",e.tenantId(),hold);
+        db.update("UPDATE waitlist_offer SET created_at=clock_timestamp()-interval '10 seconds',expires_at=clock_timestamp()-interval '2 seconds' WHERE tenant_id=? AND id=?",e.tenantId(),offer);
+        var page=notices.list(identity.authenticate(e.tokB()),e.tenantId(),false,20,null);
+        assertFalse(page.items().getFirst().current());assertFalse(page.items().getFirst().display().containsKey("canAccept"));
+        new com.medslot.infrastructure.booking.HoldExpiryService(identity.dataSource(),identity).releaseExpiredHold(e.tenantId(),hold,null);
+        while(notices.drain("new-expiry")>0){}
+        assertEquals("EXPIRED",db.queryForObject("SELECT state FROM waitlist_offer WHERE tenant_id=? AND id=?",String.class,e.tenantId(),offer));
+        assertEquals(2,db.queryForObject("SELECT count(*) FROM patient_notification WHERE tenant_id=? AND topic_id=?",Integer.class,e.tenantId(),offer));
+        System.out.println("NOTICE_NEW_EXPIRY_PASS");
+    }
+
+    @Test void notificationExpiredPendingInvitationCannotBeAdminRetried() {
+        LocalDate day=LocalDate.now(ZoneOffset.UTC).plusDays(9);var e=setupEnv("retry-expired",day,120,0);
+        var a=createOrder(e,e.patA());var appt=planHoldAndConfirm(e.tenantId(),a.orderId(),e.tokA(),e.ds0(),e.ds0().plusSeconds(1800));
+        var b=createOrder(e,e.patB());registerNewEntry(e,e.tokB(),b,day,e.ds0(),e.ds0().plusSeconds(1800));
+        cancelAppointment(e.tenantId(),appt.apptId(),e.tokA(),1);ingestLatestOutboxToWork(e.tenantId(),"ResourcesReleased");
+        UUID offer=claimAndProcessForTenant(waitlistService,e.tenantId()).createdOfferId();assertNotNull(offer);
+        String event=db.queryForObject("SELECT j.event_id FROM notification_job j JOIN outbox_event o USING(event_id) WHERE j.tenant_id=? AND j.kind='WaitlistOfferCreated' AND o.envelope->>'aggregateId'=?",String.class,e.tenantId(),offer.toString());
+        var notices=new com.medslot.infrastructure.notification.PatientNotificationService(identity.dataSource(),identity);
+        for(int n=0;n<3;n++) {
+            var claim=notices.jobs().claim("expired-invitation",1,e.tenantId(),event).getFirst();
+            notices.execute(claim,()->{throw new org.springframework.dao.TransientDataAccessResourceException("test transient failure");});
+            if(n<2)db.update("UPDATE notification_job SET due_at=clock_timestamp() WHERE tenant_id=? AND event_id=?",e.tenantId(),event);
+        }
+        UUID hold=db.queryForObject("SELECT hold_id FROM waitlist_offer WHERE tenant_id=? AND id=?",UUID.class,e.tenantId(),offer);
+        db.update("UPDATE waitlist_offer SET created_at=clock_timestamp()-interval '10 seconds',expires_at=clock_timestamp()-interval '2 seconds' WHERE tenant_id=? AND id=?",e.tenantId(),offer);
+        db.update("UPDATE booking_hold SET created_at=clock_timestamp()-interval '10 seconds',expires_at=clock_timestamp()-interval '2 seconds' WHERE tenant_id=? AND id=?",e.tenantId(),hold);
+        var job=db.queryForMap("SELECT job_ref,fence,state FROM notification_job WHERE tenant_id=? AND event_id=?",e.tenantId(),event);assertEquals("DEAD",job.get("state"));
+        var current=identity.currentIdentity(e.admin());
+        var failures=new com.medslot.infrastructure.notification.NotificationFailureService(identity,notices);
+        var denied=assertThrows(com.medslot.infrastructure.notification.PatientNotificationService.NoticeException.class,()->failures.retry(e.admin(),e.tenantId(),(UUID)job.get("job_ref"),UUID.randomUUID(),job.get("fence").toString()));
+        assertEquals(409,denied.status());
+        assertEquals("PENDING",db.queryForObject("SELECT state FROM waitlist_offer WHERE tenant_id=? AND id=?",String.class,e.tenantId(),offer));
+        assertEquals("HELD",db.queryForObject("SELECT state FROM booking_hold WHERE tenant_id=? AND id=?",String.class,e.tenantId(),hold));
+        assertEquals(0,db.queryForObject("SELECT count(*) FROM notification_retry_receipt WHERE tenant_id=?",Integer.class,e.tenantId()));
+        assertEquals(0,db.queryForObject("SELECT count(*) FROM patient_notification WHERE tenant_id=? AND topic_id=?",Integer.class,e.tenantId(),offer));
+        System.out.println("D0902_EXPIRED_UNSWEPT_PENDING_INVITATION_ADMIN_RETRY_REJECTED_PASS");
+    }
 
     private record Env(
         String tenantKey, UUID tenantId, Actor admin,

@@ -1,0 +1,38 @@
+{
+  "tag": "5b52b7",
+  "dayG1": "2027-01-18",
+  "dayG2": "2027-01-19",
+  "g1Unit": {
+    "cap": "c3g15b52b7",
+    "staffId": "6e0a1e6b-5b65-47e7-9468-33282e784c12",
+    "staffResId": "0bb32f69-062b-48be-9ee4-32ac40040501",
+    "staffResVersion": 3,
+    "equipmentId": "7f31e207-e095-427c-97bc-e8a27bcfbf6e",
+    "equipmentVersion": 4,
+    "roomId": "c706e0a5-533d-47b7-ad05-b66bcf82fa59",
+    "roomVersion": 4
+  },
+  "g1ConsumableId": "2d110464-6960-4cdb-80b8-83d485553cb5",
+  "g1ExamId": "65ca4ded-51fd-4e7f-9666-39e951d4dc2a",
+  "g1AppointmentId": "26c04666-34d5-4dd7-a331-06e6fd82cdd0",
+  "g1RescheduleKey": "76d916c4-e61f-4003-abd6-c9fd6362687a",
+  "g1NoticeConfirmedId": "b2004dba-f5f1-40d8-b925-d9f3b531fd43",
+  "g1NoticeRescheduledId": "f1206499-e36c-41c9-85b2-461993b17a48",
+  "g2Unit": {
+    "cap": "c3g25b52b7",
+    "staffId": "de100614-c04a-4403-8b47-fe23991f4410",
+    "staffResId": "04fd32bf-2410-4b43-9705-417b830041a9",
+    "staffResVersion": 3,
+    "equipmentId": "ea67a7bf-4bd2-4d48-8efb-4230f89a2d3e",
+    "equipmentVersion": 4,
+    "roomId": "10ae8eb0-5386-4817-8a25-06b5ed884cd2",
+    "roomVersion": 4
+  },
+  "g2ConsumableId": "db880bf5-c020-40d4-9563-f477c6b0b367",
+  "g2ExamId": "7a79dc26-4a14-4e11-b455-8bbccd33f30a",
+  "g2CancelledAppointmentId": "cdd4b6c9-1606-4de7-a034-a38487f97876",
+  "g2CancelKey": "fb83cd0a-ed98-4797-9098-ab0492cf8990",
+  "g2WaitlistEntryQId": "de9471d4-48e5-4947-adb4-ec7b3069286f",
+  "g2OfferQId": "a6c68d86-1aad-40f0-a258-92eafa1a94a5",
+  "g2AcceptedAppointmentQId": "73b66937-640c-42a7-b38e-b820829728ef"
+}

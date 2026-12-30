@@ -1,0 +1,18 @@
+{
+  "tag": "86813d",
+  "dayB": "2026-12-31",
+  "dayC": "2027-01-01",
+  "dayD": "2027-01-02",
+  "bookingExecId": "24527811-0659-4abf-8497-9f801a532cbb",
+  "bookingApptId": "154b134b-1ece-431c-9935-61c7a204032d",
+  "bookingHoldId": "171a33a3-c775-45d9-a2f3-d4fdf6c20d4d",
+  "bookingConsumableId": "3458d445-96fc-4fc2-8090-526db22e7a93",
+  "raceQApptId": "c1ebe3da-86b8-42f1-b177-03aa40b8c279",
+  "raceExecId": "776eb46a-8023-4fe8-af89-6fba40188bf5",
+  "multiApptId": "fa7d3328-3e50-4877-86a2-f0af0fabfc8c",
+  "changeApptId": "c6482e1e-1e8a-4636-aa6a-5d11a695920c",
+  "changeRejectExecId": "cb08e89e-50d1-4f1d-87c1-f772b611ca2d",
+  "changeReschedExecId": "818ee8a7-1382-4c69-a75b-98eeaf15ffb8",
+  "changeCancelExecId": "74e1a27a-c34a-405d-b042-189a039dd603",
+  "changeConsumableId": "6749a30b-9927-4c8d-ad09-a473e0f60722"
+}

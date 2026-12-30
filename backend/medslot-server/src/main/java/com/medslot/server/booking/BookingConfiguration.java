@@ -131,7 +131,7 @@ public class BookingConfiguration {
                 }
             } catch (Exception ex) {
                 failures.incrementAndGet();
-                LOG.warn("HoldExpirySweeper tick failed: {}", ex.getMessage());
+                LOG.warn("HoldExpirySweeper tick failed: {}", ex.getClass().getSimpleName());
             }
         }
 
@@ -272,7 +272,7 @@ public class BookingConfiguration {
                 consecutiveErrors = Math.min(consecutiveErrors + 1, 5);
                 long delay = Math.min(10_000L, 500L << consecutiveErrors);
                 backoffUntilMs = System.currentTimeMillis() + delay;
-                LOG.warn("HoldExpiryMqWorker tick error (backoff {}ms): {}", delay, ex.getMessage());
+                LOG.warn("HoldExpiryMqWorker tick error (backoff {}ms): {}", delay, ex.getClass().getSimpleName());
             }
         }
 

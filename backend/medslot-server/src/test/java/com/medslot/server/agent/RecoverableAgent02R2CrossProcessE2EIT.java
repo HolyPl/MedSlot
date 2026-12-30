@@ -230,8 +230,8 @@ class RecoverableAgent02R2CrossProcessE2EIT {
 
         ConnectionFactory cf = new ConnectionFactory();
         cf.setHost(System.getenv().getOrDefault("MEDSLOT_MQ_HOST", "127.0.0.1"));
-        cf.setPort(Integer.parseInt(System.getenv().getOrDefault("MEDSLOT_MQ_PORT", "55672")));
-        cf.setUsername("medslot");
+        cf.setPort(Integer.parseInt(System.getenv().getOrDefault("MEDSLOT_MQ_PORT", "45672")));
+        cf.setUsername(System.getenv().getOrDefault("MEDSLOT_MQ_USER", "medslot"));
         String mqPass = System.getenv("MEDSLOT_MQ_PASSWORD");
         if (mqPass != null && !mqPass.isBlank()) cf.setPassword(mqPass);
         AgentRunMqPipeline mq = new AgentRunMqPipeline(identity.dataSource(), "d0802r2." + SCHEMA);
@@ -260,6 +260,7 @@ class RecoverableAgent02R2CrossProcessE2EIT {
 
         // ---- W02: Inbox committed before ACK dropped (10x) + 100x duplicate redelivery ----
         List<Long> w02Lat = new ArrayList<>();
+        int w02Rec = 0;
         try (var conn = cf.newConnection(); Channel ch = conn.createChannel()) {
             mq.declareTopology(ch);
             while (mq.publishPendingWakeups(ch, 64, Duration.ofSeconds(15)) > 0) mq.consumeAvailable(ch, 128, false);
@@ -273,7 +274,7 @@ class RecoverableAgent02R2CrossProcessE2EIT {
                 assertTrue(redeliv.deduplicated() >= 1);
                 ClaimedJob cj = claimTarget(runtime, "w02-" + i, r.runId(), Duration.ofSeconds(15));
                 StepOutcome out = runtime.executeClaimedJob(cj, env.patA(), pyExe, agentDir, envS, envE, RoutingMode.FORCE_JAVA, null, Duration.ofMinutes(15), StepFaultHook.NOOP);
-                assertTrue(out.committed() && out.resultingPhase() == Phase.TRIAL_READY);
+                if (out.committed() && out.resultingPhase() == Phase.TRIAL_READY) w02Rec++;
                 w02Lat.add((System.nanoTime() - t0) / 1_000_000L);
             }
             // 100x duplicate redelivery on DONE run -> 0 applied
@@ -286,54 +287,58 @@ class RecoverableAgent02R2CrossProcessE2EIT {
             assertEquals(100, dStats.delivered());
             assertEquals(0, dStats.applied());
         }
-        printWindow("W02_INBOX_COMMIT_BEFORE_ACK_100X", 10, 10, 0, w02Lat);
+        assertEquals(10, w02Rec);
+        printWindow("W02_INBOX_COMMIT_BEFORE_ACK_100X", 10, w02Rec, 0, w02Lat);
 
-        // ---- W03: Real Broker connect -> disconnect -> PG scan fallback -> reconnect & late-message dedup (10x) ----
+        // ---- W03: SAME Broker (45672) dedicated business connection abort -> PG scan fallback -> reconnect & late-message inbox dedup (10x) ----
         List<Long> w03Lat = new ArrayList<>();
-        int w03Rec = 0, w03ConnFails = 0, w03LiveConnOk = 0, w03ReconnOk = 0;
-        ConnectionFactory liveCf = new ConnectionFactory();
-        liveCf.setHost(Objects.requireNonNullElse(System.getenv("MEDSLOT_MQ_HOST"), "127.0.0.1"));
-        liveCf.setPort(Integer.parseInt(Objects.requireNonNullElse(System.getenv("MEDSLOT_MQ_PORT"), "25672")));
-        liveCf.setUsername(Objects.requireNonNullElse(System.getenv("MEDSLOT_MQ_USER"), "medslot"));
-        liveCf.setPassword(mqPass);
-        liveCf.setConnectionTimeout(2000);
-        ConnectionFactory deadCf = new ConnectionFactory();
-        deadCf.setHost("127.0.0.1");
-        deadCf.setPort(1); // unreachable port -> real broker disconnect failure without stopping shared broker!
-        deadCf.setConnectionTimeout(200);
+        int w03Rec = 0, w03ConnFails = 0, w03LiveConnOk = 0, w03ReconnOk = 0, w03LateDedup = 0;
+        AgentRunMqPipeline w03Mq = new AgentRunMqPipeline(identity.dataSource(), "d0802r2.w03." + SCHEMA);
         for (int i = 0; i < 10; i++) {
             long t0 = System.nanoTime();
             RunView r = runtime.startRun(env.patA(), env.tid(), UUID.randomUUID(), env.ordA(), "w03-" + i, "明天上午两项都做完");
-            // 1. Real broker reachable before disconnect
-            try (var liveConn = liveCf.newConnection()) {
-                if (liveConn.isOpen()) w03LiveConnOk++;
-            }
-            // 2. Real broker disconnect failure -> PG scan fallback takes over
-            try (var ignored = deadCf.newConnection()) {
-                fail("Dead broker port must fail");
+            // 1. Open dedicated business AMQP connection to SAME broker (45672) & declare isolated test queue
+            var bizConn = cf.newConnection("w03-biz-" + i);
+            Channel bizCh = bizConn.createChannel();
+            w03Mq.declareTopology(bizCh);
+            if (bizConn.isOpen() && bizCh.isOpen()) w03LiveConnOk++;
+            // 2. Force-abort THAT SAME dedicated business connection (never stops shared broker!) -> real AMQP disconnect error
+            bizConn.abort();
+            try {
+                w03Mq.publishPendingWakeups(bizCh, 16, Duration.ofSeconds(5));
+                fail("Aborted business AMQP connection must fail publish");
             } catch (Exception connEx) {
                 w03ConnFails++;
             }
+            // 3. PG scan fallback takes over and commits TRIAL_READY while MQ connection was down
             ClaimedJob cj = claimTarget(runtime, "w03-" + i, r.runId(), Duration.ofSeconds(15));
             StepOutcome out = runtime.executeClaimedJob(cj, env.patA(), pyExe, agentDir, envS, envE, RoutingMode.FORCE_JAVA, null, Duration.ofMinutes(15), StepFaultHook.NOOP);
             if (out.committed() && out.resultingPhase() == Phase.TRIAL_READY) w03Rec++;
-            // 3. Reconnect to real broker & verify late/replayed wake message cannot duplicate terminal run!
-            try (var reconn = liveCf.newConnection()) {
+            // 4. Reconnect fresh connection to SAME broker (45672), publish & consume late/duplicate wakeups -> 0 applied, inbox deduped!
+            try (var reconn = cf.newConnection("w03-reconn-" + i); Channel rCh = reconn.createChannel()) {
                 if (reconn.isOpen()) w03ReconnOk++;
+                w03Mq.declareTopology(rCh);
+                String lateEnv = RecoverableAgentRuntimeService.agentRunReadyEnvelope(env.tid(), r.runId(), 1L, Instant.now());
+                rCh.basicPublish(w03Mq.exchangeName(), "agent.run.ready.v1", null, lateEnv.getBytes(StandardCharsets.UTF_8));
+                rCh.basicPublish(w03Mq.exchangeName(), "agent.run.ready.v1", null, lateEnv.getBytes(StandardCharsets.UTF_8));
+                var lateStats = w03Mq.consumeAvailable(rCh, 16, false);
+                if (lateStats.applied() == 0 && lateStats.delivered() >= 2) w03LateDedup++;
             }
             assertTrue(runtime.claimBatch("w03-late-" + i, 16, Duration.ofSeconds(5)).stream()
                 .noneMatch(c -> c.runId().equals(r.runId())), "Late wakeup after reconnect must not re-claim DONE run");
             w03Lat.add((System.nanoTime() - t0) / 1_000_000L);
         }
-        assertEquals(10, w03LiveConnOk, "W03 must verify 10 real live broker connections before disconnect");
-        assertEquals(10, w03ConnFails, "W03 must observe 10 real broker disconnect errors");
-        assertEquals(10, w03ReconnOk, "W03 must verify 10 real broker reconnects");
+        assertEquals(10, w03LiveConnOk, "W03 must open 10 real dedicated business connections on SAME broker");
+        assertEquals(10, w03ConnFails, "W03 must observe 10 real AMQP errors on aborted business connection");
+        assertEquals(10, w03ReconnOk, "W03 must reconnect 10 times to SAME broker");
+        assertEquals(10, w03LateDedup, "W03 must consume & ignore/dedup late wakeups on all 10 trials");
         assertEquals(10, w03Rec);
         printWindow("W03_BROKER_OFFLINE_PG_FALLBACK", 10, w03Rec, 0, w03Lat);
 
         // ---- W04: REAL Child JVM halt(99) AFTER T1 BEFORE SOLVE -> New JVM Takeover (10x) ----
         List<Long> w04Lat = new ArrayList<>();
         Set<Long> w04Pids = new LinkedHashSet<>();
+        int w04Rec = 0;
         for (int i = 0; i < 10; i++) {
             long t0 = System.nanoTime();
             RunView r = runtime.startRun(env.patA(), env.tid(), UUID.randomUUID(), env.ordA(), "w04-" + i, "明天上午两项都做完");
@@ -348,15 +353,16 @@ class RecoverableAgent02R2CrossProcessE2EIT {
             w04Pids.add(crash.pid());
             w04Pids.add(rec.pid());
             RunView fin = runtime.getRun(env.patA(), env.tid(), r.runId());
-            assertEquals(Phase.TRIAL_READY, fin.phase());
-            assertTrue(fin.budget().solvesUsed() >= 2, "W04 restart must NOT refund T1 pre-deducted solve!");
+            if (fin.phase() == Phase.TRIAL_READY && fin.budget().solvesUsed() >= 2) w04Rec++;
             w04Lat.add((System.nanoTime() - t0) / 1_000_000L);
         }
-        printWindow("W04_REAL_JVM_HALT_AFTER_T1", 10, 10, 0, w04Lat);
+        assertEquals(10, w04Rec, "W04 must recover 10/10 with non-refunded T1 solve budget");
+        printWindow("W04_REAL_JVM_HALT_AFTER_T1", 10, w04Rec, 0, w04Lat);
         assertTrue(w04Pids.size() >= 10, "W04 must use distinct child JVM PIDs");
 
         // ---- W05: REAL Child JVM halt(99) AFTER SOLVE BEFORE T2 -> New JVM Takeover (10x) ----
         List<Long> w05Lat = new ArrayList<>();
+        int w05Rec = 0;
         for (int i = 0; i < 10; i++) {
             long t0 = System.nanoTime();
             RunView r = runtime.startRun(env.patA(), env.tid(), UUID.randomUUID(), env.ordA(), "w05-" + i, "明天上午两项都做完");
@@ -368,13 +374,15 @@ class RecoverableAgent02R2CrossProcessE2EIT {
                 r.runId(), envS, envE, 15_000L, 15_000L, "NONE", null);
             assertEquals(0, rec.exitCode(), "W05 recovery JVM failed: " + rec.output());
             assertNotEquals(crash.pid(), rec.pid());
-            assertEquals(Phase.TRIAL_READY, runtime.getRun(env.patA(), env.tid(), r.runId()).phase());
+            if (runtime.getRun(env.patA(), env.tid(), r.runId()).phase() == Phase.TRIAL_READY) w05Rec++;
             w05Lat.add((System.nanoTime() - t0) / 1_000_000L);
         }
-        printWindow("W05_REAL_JVM_HALT_AFTER_SOLVE", 10, 10, 0, w05Lat);
+        assertEquals(10, w05Rec);
+        printWindow("W05_REAL_JVM_HALT_AFTER_SOLVE", 10, w05Rec, 0, w05Lat);
 
         // ---- W06: Response dropped AFTER T2 commit (10x) -> idempotent read without re-run ----
         List<Long> w06Lat = new ArrayList<>();
+        int w06Rec = 0;
         for (int i = 0; i < 10; i++) {
             long t0 = System.nanoTime();
             RunView r = runtime.startRun(env.patA(), env.tid(), UUID.randomUUID(), env.ordA(), "w06-" + i, "明天上午两项都做完");
@@ -383,14 +391,15 @@ class RecoverableAgent02R2CrossProcessE2EIT {
                 envS, envE, RoutingMode.FORCE_JAVA, null, Duration.ofMinutes(15),
                 pt -> { if (pt == StepFaultPoint.AFTER_T2_BEFORE_RETURN) throw new IllegalStateException("DROP_RESP"); }));
             RunView v = runtime.getRun(env.patA(), env.tid(), r.runId());
-            assertEquals(Phase.TRIAL_READY, v.phase());
-            assertEquals("DONE", v.jobState());
+            if (v.phase() == Phase.TRIAL_READY && "DONE".equals(v.jobState())) w06Rec++;
             w06Lat.add((System.nanoTime() - t0) / 1_000_000L);
         }
-        printWindow("W06_DROP_RESPONSE_AFTER_T2", 10, 10, 0, w06Lat);
+        assertEquals(10, w06Rec);
+        printWindow("W06_DROP_RESPONSE_AFTER_T2", 10, w06Rec, 0, w06Lat);
 
         // ---- W07: WAITING_USER full JVM exit & restart -> patient TURN -> new JVM resumes (10x) ----
         List<Long> w07Lat = new ArrayList<>();
+        int w07Rec = 0;
         for (int i = 0; i < 10; i++) {
             long t0 = System.nanoTime();
             RunView r = runtime.startRun(env.patA(), env.tid(), UUID.randomUUID(), env.ordA(), "w07-" + i, "早一点安排");
@@ -405,10 +414,11 @@ class RecoverableAgent02R2CrossProcessE2EIT {
                 r.runId(), envS, envE, 15_000L, 15_000L, "NONE", null);
             assertEquals(0, p2.exitCode());
             assertNotEquals(p1.pid(), p2.pid());
-            assertEquals(Phase.TRIAL_READY, runtime.getRun(env.patA(), env.tid(), r.runId()).phase());
+            if (runtime.getRun(env.patA(), env.tid(), r.runId()).phase() == Phase.TRIAL_READY) w07Rec++;
             w07Lat.add((System.nanoTime() - t0) / 1_000_000L);
         }
-        printWindow("W07_WAITING_USER_FULL_JVM_RESTART", 10, 10, 0, w07Lat);
+        assertEquals(10, w07Rec);
+        printWindow("W07_WAITING_USER_FULL_JVM_RESTART", 10, w07Rec, 0, w07Lat);
 
         // ---- W08: Stale Worker A lease expiry -> Worker B takeover -> A resurrects (10x, 0 stale writes) ----
         List<Long> w08Lat = new ArrayList<>();
@@ -524,7 +534,7 @@ class RecoverableAgent02R2CrossProcessE2EIT {
         }
         assertEquals(5, w10PauseWins);
         assertEquals(5, w10StepWins);
-        printWindow("W10_PAUSE_VS_STEP_BIDIR", 10, 10, 0, w10Lat);
+        printWindow("W10_PAUSE_VS_STEP_BIDIR", 10, w10PauseWins + w10StepWins, 0, w10Lat);
 
         // ---- W11: CANCEL vs STEP bidirectional race (10x: 5 CANCEL wins + 5 STEP wins) ----
         List<Long> w11Lat = new ArrayList<>();
@@ -556,7 +566,7 @@ class RecoverableAgent02R2CrossProcessE2EIT {
         }
         assertEquals(5, w11CancelWins);
         assertEquals(5, w11StepWins);
-        printWindow("W11_CANCEL_VS_STEP_BIDIR", 10, 10, 0, w11Lat);
+        printWindow("W11_CANCEL_VS_STEP_BIDIR", 10, w11CancelWins + w11StepWins, 0, w11Lat);
 
         // ---- W12: REAL submitDecision vs EXPIRY SWEEP bidirectional race (10x: 5 SWEEP wins + 5 submitDecision wins, 0 deadlocks!) ----
         var envTight = setupEnv("w12dec", LocalTime.of(9, 0));

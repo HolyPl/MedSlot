@@ -16,6 +16,119 @@ public final class IdentityService {
     public record TenantStatus(UUID id, String key, String name, boolean active, long version) {}
     public record CleanupResult(int sessions, int throttleRows) {}
     public record Actor(UUID id, UUID tenantId, String sessionHash) {}
+
+    /**
+     * D-M08-05 r2 §9.1: Strictly scoped, non-serializable lease reference & read-only snapshot context
+     * for background read-only Agent workers. NEVER selects {@code auth_session.token_hash} and
+     * NEVER constructs a general-purpose {@link Actor}.
+     */
+    public record LeasedReadOnlyRef(UUID tenantId, UUID runId, String workerOwner, long fence) {}
+
+    public interface LeasedReadOnlyContext {
+        JdbcTemplate jdbc();
+        java.sql.Connection connection();
+        Instant asOf();
+        UUID tenantId();
+        UUID principalId();
+        UUID patientId();
+        UUID orderId();
+        long deadlineNanos();
+    }
+
+    public <T> T withLeasedReadOnlySnapshot(
+        LeasedReadOnlyRef lease,
+        java.util.function.Function<LeasedReadOnlyContext, T> work
+    ) {
+        if (lease == null || lease.tenantId() == null || lease.runId() == null
+            || lease.workerOwner() == null || lease.workerOwner().isBlank() || work == null) {
+            throw new IllegalArgumentException("valid LeasedReadOnlyRef and callback required");
+        }
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()
+            || org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            throw new IllegalStateException("leased read-only snapshot must own its transaction");
+        }
+        long deadlineNanos = System.nanoTime() + java.time.Duration.ofSeconds(5).toNanos();
+        java.sql.Connection connection = null;
+        try {
+            final java.sql.Connection opened = dataSource.getConnection();
+            connection = opened;
+            opened.setAutoCommit(false);
+            try (var st = opened.createStatement()) {
+                st.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY");
+                st.execute("SET LOCAL statement_timeout = '3000ms'");
+            }
+            Instant asOf;
+            try (var st = opened.createStatement();
+                 var rs = st.executeQuery("SELECT current_setting('transaction_isolation'), current_setting('transaction_read_only'), transaction_timestamp()")) {
+                if (!rs.next() || !"repeatable read".equals(rs.getString(1)) || !"on".equals(rs.getString(2))) {
+                    throw new SnapshotUnavailable(new IllegalStateException("snapshot read-only verification failed"));
+                }
+                asOf = rs.getObject(3, java.sql.Timestamp.class).toInstant();
+            }
+            UUID principalId;
+            UUID patientId;
+            UUID orderId;
+            // NEVER selects token_hash! Authoritatively verifies active lease, READ_ONLY run,
+            // non-null active origin_auth_session_ref, active principal/tenant/PATIENT role, and order ownership.
+            try (var ps = opened.prepareStatement("""
+                SELECT r.principal_id, r.patient_id, r.order_id
+                FROM agent_run_job j
+                JOIN agent_run r ON r.tenant_id = j.tenant_id AND r.id = j.run_id
+                JOIN auth_session s ON s.tenant_id = r.tenant_id
+                     AND s.principal_id = r.principal_id
+                     AND s.session_ref = r.origin_auth_session_ref
+                     AND s.revoked_at IS NULL
+                     AND s.expires_at > clock_timestamp()
+                JOIN principal p ON p.tenant_id = r.tenant_id AND p.id = r.principal_id
+                     AND p.patient_id = r.patient_id AND p.active = true
+                JOIN tenant t ON t.id = r.tenant_id AND t.active = true
+                JOIN principal_role pr ON pr.tenant_id = p.tenant_id AND pr.principal_id = p.id AND pr.role = 'PATIENT'
+                JOIN exam_order o ON o.tenant_id = r.tenant_id AND o.id = r.order_id AND o.patient_id = r.patient_id
+                WHERE j.tenant_id = ? AND j.run_id = ?
+                  AND j.state = 'LEASED' AND j.owner = ? AND j.fence = ? AND j.lease_until > clock_timestamp()
+                  AND r.run_kind = 'READ_ONLY'
+                  AND r.origin_auth_session_ref IS NOT NULL
+                  AND r.phase NOT IN ('TRIAL_READY', 'CANCELLED', 'FAILED', 'EXPIRED', 'BUDGET_EXCEEDED', 'STOP_NO_PROGRESS', 'SUSPENDED')
+                LIMIT 1
+                """)) {
+                ps.setObject(1, lease.tenantId());
+                ps.setObject(2, lease.runId());
+                ps.setString(3, lease.workerOwner());
+                ps.setLong(4, lease.fence());
+                try (var rs = ps.executeQuery()) {
+                    if (!rs.next()) throw new Denied();
+                    principalId = rs.getObject(1, UUID.class);
+                    patientId = rs.getObject(2, UUID.class);
+                    orderId = rs.getObject(3, UUID.class);
+                }
+            }
+            var single = new org.springframework.jdbc.datasource.SingleConnectionDataSource(opened, true);
+            var snapJdbc = new JdbcTemplate(single);
+            final Instant snapAsOf = asOf;
+            final UUID fPrincipal = principalId, fPatient = patientId, fOrder = orderId;
+            var ctx = new LeasedReadOnlyContext() {
+                public JdbcTemplate jdbc() { return snapJdbc; }
+                public java.sql.Connection connection() { return opened; }
+                public Instant asOf() { return snapAsOf; }
+                public UUID tenantId() { return lease.tenantId(); }
+                public UUID principalId() { return fPrincipal; }
+                public UUID patientId() { return fPatient; }
+                public UUID orderId() { return fOrder; }
+                public long deadlineNanos() { return deadlineNanos; }
+            };
+            T result = work.apply(ctx);
+            opened.rollback();
+            return result;
+        } catch (RuntimeException ex) {
+            if (connection != null) { try { connection.rollback(); } catch (Exception ignored) {} }
+            throw ex;
+        } catch (java.sql.SQLException ex) {
+            if (connection != null) { try { connection.rollback(); } catch (Exception ignored) {} }
+            throw new SnapshotUnavailable(ex);
+        } finally {
+            if (connection != null) { try { connection.close(); } catch (Exception ignored) {} }
+        }
+    }
     public record Login(String token, long expiresInSeconds) {}
     public record Department(UUID id, UUID tenantId, String code, String name, long version) {}
     public record DepartmentPage(List<Department> items, int limit, int offset, boolean hasMore) {}
@@ -374,6 +487,7 @@ public final class IdentityService {
         if (loginPolicy == null) throw new IllegalArgumentException();
         this.loginPolicy = loginPolicy;
         this.dataSource = ds;
+        this.observation = new com.medslot.infrastructure.observation.Observation(ds);
         jdbc = new JdbcTemplate(ds);
         tx = new TransactionTemplate(new DataSourceTransactionManager(ds));
     }
@@ -1773,11 +1887,15 @@ public final class IdentityService {
         if (org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new IllegalStateException("patient hold transaction must own its root READ COMMITTED transaction");
         }
-        return tx.execute(status -> {
+        try {return tx.execute(status -> {
             var identity = lockSessionIdentity(actor);
             if (!identity.roles().contains("PATIENT") || identity.patientId() == null) throw new Denied();
             return work.apply(new PatientHoldContext(jdbc, identity));
-        });
+        });}catch(RuntimeException failure){
+            boolean unknown=failure instanceof org.springframework.transaction.TransactionException||failure instanceof org.springframework.dao.DataAccessResourceFailureException;
+            com.medslot.infrastructure.observation.Observation.emit(com.medslot.infrastructure.observation.Observation.Operation.BOOKING,com.medslot.infrastructure.observation.Observation.Stage.RESULT,unknown?com.medslot.infrastructure.observation.Observation.Outcome.UNKNOWN:com.medslot.infrastructure.observation.Observation.Outcome.REJECTED,failure instanceof Denied?com.medslot.infrastructure.observation.Observation.Reason.DENIED:unknown?com.medslot.infrastructure.observation.Observation.Reason.UNAVAILABLE:com.medslot.infrastructure.observation.Observation.Reason.BUSINESS,System.nanoTime(),null);
+            throw failure;
+        }
     }
 
     public ExamOrder checkOrderRulesInTx(Actor actor, UUID orderId, long expectedRevision, List<OrderRuleExpectation> expectations) {
@@ -1811,6 +1929,17 @@ public final class IdentityService {
     }
 
     public record OperatorContext(JdbcTemplate jdbc, Self identity, UUID departmentId) {}
+    public record NotificationAdminContext(JdbcTemplate jdbc,Self identity) {}
+    /** D-M09-02: existing ADMIN authority, rechecked under the existing session/tenant root locks. */
+    public <T> T withNotificationAdminTransaction(Actor actor,UUID tenantId,java.util.function.Function<NotificationAdminContext,T> work) {
+        if(actor==null || !actor.tenantId().equals(tenantId))throw new Denied();
+        if(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())throw new IllegalStateException("notification admin transaction owns its root");
+        return tx.execute(st->{
+            Self self=lockSessionIdentity(actor);
+            if(!self.roles().contains("ADMIN"))throw new Denied();
+            return work.apply(new NotificationAdminContext(jdbc,self));
+        });
+    }
     public record IncidentReportContext(JdbcTemplate jdbc, Self identity, UUID departmentId, boolean isOperator, UUID staffResourceId) {}
 
     /**
@@ -2000,6 +2129,11 @@ public final class IdentityService {
      * No tenant/resource write locks are taken. Trusted identity, ADMIN role and transaction_timestamp are
      * fixed on the same connection before the callback runs.
      */
+    private volatile com.medslot.infrastructure.overload.HighCostAdmission admission = new com.medslot.infrastructure.overload.HighCostAdmission();
+    public com.medslot.infrastructure.overload.HighCostAdmission admission() { return admission; }
+    public void configureAdmission(com.medslot.infrastructure.overload.HighCostAdmission admission) { this.admission=java.util.Objects.requireNonNull(admission); }
+    private final com.medslot.infrastructure.observation.Observation observation;
+    public com.medslot.infrastructure.observation.Observation observation(){return observation;}
     public DataSource dataSource() { return dataSource; }
 
     public interface ReadOnlySnapshotContext {
@@ -2007,6 +2141,7 @@ public final class IdentityService {
         java.sql.Connection connection();
         Instant asOf();
         Actor actor();
+        default UUID tenantId() { return actor().tenantId(); }
         long deadlineNanos();
     }
 

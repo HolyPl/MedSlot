@@ -1,0 +1,32 @@
+{
+  "runTag": "20261229_int01",
+  "dbName": "ms_int_20261229_int01",
+  "tenantAId": "c1334291-24f0-47a8-8bcc-ae5fc6f059d3",
+  "tenantBId": "e0eca12a-5a12-4d76-9feb-2964f6cbdfc1",
+  "g1DagAppointmentId": "22ee4617-a1a4-4900-9be9-62e173a357e1",
+  "g1TaskAId": "2a296a4d-0a60-4503-8eaf-2a5af83d163b",
+  "g1TaskBId": "6edf01a2-1849-4e11-a663-054158ba5eae",
+  "g1TaskQId": "569806df-7417-42a6-8400-96275145b271",
+  "g1AutoOverrunIncidentId": "68572831-8cff-4a20-b566-69c20fc706a6",
+  "g23Eq1Id": "73ee941f-de66-49f5-b9d1-1feffc31beef",
+  "g23Eq2Id": "220a6d84-f4ed-406a-920e-7ee4220d63bc",
+  "g23ConsumableId": "7cb4d4f9-a2e8-468e-a86a-0cd6c6bc185c",
+  "g23IncidentId": "96cd663f-ae46-49ca-accf-b88ee4a32429",
+  "g23SolveJob1Id": "b407b4b3-f641-444c-a622-75c285857735",
+  "g23SolveJob3Id": "7610362b-0a5f-46d8-adbb-c424f0f0baca",
+  "g23Review1DeclinedId": "2046b06d-4360-4110-8f89-87a65c8f29d9",
+  "g23Review2StaleId": "49fad286-867b-4c98-b079-c0e220817108",
+  "g23Review3CommittedId": "82105fa1-9681-4fc2-b3d7-e83d76c87729",
+  "g23CommitId": "cd3f3a46-a41a-4ed8-aa9e-225b900100a4",
+  "g23ApptPId": "1efd5dac-1ad2-4cb3-875a-96f61674e953",
+  "g23ApptQId": "00fba3d5-1381-41d2-aa89-f2774ff3fa32",
+  "g4SoloEqId": "1046a0b2-3899-48f5-a6ba-eaf75816b0ab",
+  "g4SoloApptId": "327f3cd7-70b5-44c6-b43f-bf92de7bdf85",
+  "g4SoloIncidentId": "324b687a-d63c-4c0e-9a58-3be22162996b",
+  "g4SoloJobId": "859f93f0-98cc-42a7-b11c-a117c7df1fea",
+  "g4SoloCaseId": "115cac8a-ce34-4b04-ad7c-7dd4e587d2ab",
+  "g4G23ClosedCases": [
+    "32e70672-ecca-4b63-9151-8cd1159f4336",
+    "fae850e0-2c14-4818-b2a8-86d15991a2ab"
+  ]
+}

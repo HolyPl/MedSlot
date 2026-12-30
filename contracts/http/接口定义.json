@@ -25,8 +25,14 @@
     "name" : "资源检索诊断",
     "description" : "仅ADMIN只读诊断。阶段I仅返回配置快照与配置允许的起点闭区间（coverage=CONFIGURATION_ONLY,status=UNKNOWN）；不是availableSlots、Plan、Hold或预约成功。患者查询权限、客户端身份/余额/sourceCoverage字段均不接受。"
   }, {
+    "name" : "机构运行观测",
+    "description" : "仅本机构ADMIN；24小时最小持久采样，不承担授权或业务成功证明。"
+  }, {
     "name" : "预约与资源配置",
     "description" : "仅ADMIN，可信会话与同租户授权。配置不是可用余额、正式预约或实际使用状态。"
+  }, {
+    "name" : "患者站内通知",
+    "description" : "仅PATIENT本人，权威业务提交后的站内通知；通知不授予交易权限。"
   }, {
     "name" : "患者本人预约与预占",
     "description" : "仅PATIENT本人可访问。服务端权威身份决定patientId，响应禁止共享缓存（Cache-Control: no-store）。"
@@ -376,14 +382,14 @@
           "400" : {
             "description" : "参数、字段或格式非法"
           },
-          "403" : {
-            "description" : "角色无权或跨租户"
-          },
           "404" : {
             "description" : "本租户/科室下对象不存在"
           },
           "409" : {
             "description" : "重复业务编码、绑定或版本冲突（适用写操作）"
+          },
+          "403" : {
+            "description" : "角色无权或跨租户"
           },
           "200" : {
             "description" : "OK",
@@ -452,14 +458,14 @@
           "400" : {
             "description" : "参数、字段或格式非法"
           },
-          "403" : {
-            "description" : "角色无权或跨租户"
-          },
           "404" : {
             "description" : "本租户/科室下对象不存在"
           },
           "409" : {
             "description" : "重复业务编码、绑定或版本冲突（适用写操作）"
+          },
+          "403" : {
+            "description" : "角色无权或跨租户"
           },
           "200" : {
             "description" : "OK",
@@ -525,14 +531,14 @@
           "400" : {
             "description" : "参数、字段或格式非法"
           },
-          "403" : {
-            "description" : "角色无权或跨租户"
-          },
           "404" : {
             "description" : "本租户/科室下对象不存在"
           },
           "409" : {
             "description" : "Conflict"
+          },
+          "403" : {
+            "description" : "角色无权或跨租户"
           },
           "200" : {
             "description" : "OK",
@@ -606,14 +612,14 @@
           "400" : {
             "description" : "参数、字段或格式非法"
           },
-          "403" : {
-            "description" : "角色无权或跨租户"
-          },
           "404" : {
             "description" : "本租户/科室下对象不存在"
           },
           "409" : {
             "description" : "重复业务编码、绑定或版本冲突（适用写操作）"
+          },
+          "403" : {
+            "description" : "角色无权或跨租户"
           },
           "200" : {
             "description" : "OK",
@@ -693,12 +699,88 @@
         } ]
       }
     },
+    "/api/tenants/{tenantId}/notifications/{id}/read" : {
+      "put" : {
+        "tags" : [ "机构与用户" ],
+        "summary" : "标记本人通知已读",
+        "description" : "仅PATIENT本人；路径租户不授予权限；Cache-Control: no-store。无正文。仅首次记录已读时间，重复调用返回同一时间，不影响其他通知、预约、审批或候补。",
+        "operationId" : "read_1",
+        "parameters" : [ {
+          "name" : "tenantId",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        }, {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/PatientNoticeRead"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "参数、游标或正文非法",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/PatientNoticeError"
+                }
+              }
+            }
+          },
+          "401" : {
+            "description" : "会话缺失、撤销或过期"
+          },
+          "403" : {
+            "description" : "角色无权或跨租户"
+          },
+          "404" : {
+            "description" : "他人通知与不存在均404",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/PatientNoticeError"
+                }
+              }
+            }
+          },
+          "503" : {
+            "description" : "权威查询暂不可用或过载",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/PatientNoticeError"
+                }
+              }
+            }
+          }
+        },
+        "security" : [ {
+          "bearerAuth" : [ ]
+        } ]
+      }
+    },
     "/api/tenants/{tenantId}/exam-items/{id}" : {
       "get" : {
         "tags" : [ "医疗资源与规则" ],
         "summary" : "GET /api/tenants/{tenantId}/exam-items/{id}",
         "description" : "以实际数据库为权威。需要有效会话。仅本租户ADMIN；路径/正文不能授予身份。 修改使用expectedVersion时，成功使版本增加，陈旧版本409。未知写入结果先按ID或业务编码回查，重复409不代表回执重放。列表非快照；科室/资源对象仍需同租户与路径范围校验。",
-        "operationId" : "read_1",
+        "operationId" : "read_2",
         "parameters" : [ {
           "name" : "tenantId",
           "in" : "path",
@@ -720,14 +802,14 @@
           "400" : {
             "description" : "参数、字段或格式非法"
           },
-          "403" : {
-            "description" : "角色无权或跨租户"
-          },
           "404" : {
             "description" : "本租户/科室下对象不存在"
           },
           "409" : {
             "description" : "Conflict"
+          },
+          "403" : {
+            "description" : "角色无权或跨租户"
           },
           "200" : {
             "description" : "OK",
@@ -814,14 +896,14 @@
           "400" : {
             "description" : "参数、字段或格式非法"
           },
-          "403" : {
-            "description" : "角色无权或跨租户"
-          },
           "404" : {
             "description" : "本租户/科室下对象不存在"
           },
           "409" : {
             "description" : "重复业务编码、绑定或版本冲突（适用写操作）"
+          },
+          "403" : {
+            "description" : "角色无权或跨租户"
           },
           "200" : {
             "description" : "OK",
@@ -850,7 +932,7 @@
         "tags" : [ "医疗资源与规则" ],
         "summary" : "GET /api/tenants/{tenantId}/exam-items/{id}/service-duration",
         "description" : "以实际数据库为权威。需要有效会话。仅本租户ADMIN；路径/正文不能授予身份。 修改使用expectedVersion时，成功使版本增加，陈旧版本409。未知写入结果先按ID或业务编码回查，重复409不代表回执重放。列表非快照；科室/资源对象仍需同租户与路径范围校验。",
-        "operationId" : "read_2",
+        "operationId" : "read_3",
         "parameters" : [ {
           "name" : "tenantId",
           "in" : "path",
@@ -872,14 +954,14 @@
           "400" : {
             "description" : "参数、字段或格式非法"
           },
-          "403" : {
-            "description" : "角色无权或跨租户"
-          },
           "404" : {
             "description" : "本租户/科室下对象不存在"
           },
           "409" : {
             "description" : "Conflict"
+          },
+          "403" : {
+            "description" : "角色无权或跨租户"
           },
           "200" : {
             "description" : "OK",
@@ -957,14 +1039,14 @@
           "400" : {
             "description" : "参数、字段或格式非法"
           },
-          "403" : {
-            "description" : "角色无权或跨租户"
-          },
           "404" : {
             "description" : "本租户/科室下对象不存在"
           },
           "409" : {
             "description" : "重复业务编码、绑定或版本冲突（适用写操作）"
+          },
+          "403" : {
+            "description" : "角色无权或跨租户"
           },
           "200" : {
             "description" : "OK",
@@ -993,7 +1075,7 @@
         "tags" : [ "医疗资源与规则" ],
         "summary" : "GET /api/tenants/{tenantId}/exam-items/{id}/resource-requirements",
         "description" : "以实际数据库为权威。需要有效会话。仅本租户ADMIN；路径/正文不能授予身份。 修改使用expectedVersion时，成功使版本增加，陈旧版本409。未知写入结果先按ID或业务编码回查，重复409不代表回执重放。列表非快照；科室/资源对象仍需同租户与路径范围校验。",
-        "operationId" : "read_3",
+        "operationId" : "read_4",
         "parameters" : [ {
           "name" : "tenantId",
           "in" : "path",
@@ -1015,14 +1097,14 @@
           "400" : {
             "description" : "参数、字段或格式非法"
           },
-          "403" : {
-            "description" : "角色无权或跨租户"
-          },
           "404" : {
             "description" : "本租户/科室下对象不存在"
           },
           "409" : {
             "description" : "Conflict"
+          },
+          "403" : {
+            "description" : "角色无权或跨租户"
           },
           "200" : {
             "description" : "OK",
@@ -1144,14 +1226,14 @@
           "400" : {
             "description" : "参数、字段或格式非法"
           },
-          "403" : {
-            "description" : "角色无权或跨租户"
-          },
           "404" : {
             "description" : "本租户/科室下对象不存在"
           },
           "409" : {
             "description" : "重复业务编码、绑定或版本冲突（适用写操作）"
+          },
+          "403" : {
+            "description" : "角色无权或跨租户"
           },
           "200" : {
             "description" : "OK",
@@ -1180,7 +1262,7 @@
         "tags" : [ "医疗资源与规则" ],
         "summary" : "GET /api/tenants/{tenantId}/exam-items/{id}/resource-policy",
         "description" : "ADMIN读取当前配置；configured不表示当前时段可分配。执行时重验当前能力/资质/兼容与资源状态。",
-        "operationId" : "read_4",
+        "operationId" : "read_5",
         "parameters" : [ {
           "name" : "tenantId",
           "in" : "path",
@@ -1202,14 +1284,14 @@
           "400" : {
             "description" : "参数、字段或格式非法"
           },
-          "403" : {
-            "description" : "角色无权或跨租户"
-          },
           "404" : {
             "description" : "本租户/科室下对象不存在"
           },
           "409" : {
             "description" : "Conflict"
+          },
+          "403" : {
+            "description" : "角色无权或跨租户"
           },
           "200" : {
             "description" : "OK",
@@ -1268,14 +1350,14 @@
           "400" : {
             "description" : "参数、字段或格式非法"
           },
-          "403" : {
-            "description" : "角色无权或跨租户"
-          },
           "404" : {
             "description" : "本租户/科室下对象不存在"
           },
           "409" : {
             "description" : "重复业务编码、绑定或版本冲突（适用写操作）"
+          },
+          "403" : {
+            "description" : "角色无权或跨租户"
           },
           "200" : {
             "description" : "OK",
@@ -1304,7 +1386,7 @@
         "tags" : [ "医疗资源与规则" ],
         "summary" : "GET /api/tenants/{tenantId}/exam-items/{id}/occupation-offsets",
         "description" : "以实际数据库为权威。需要有效会话。仅本租户ADMIN；路径/正文不能授予身份。 修改使用expectedVersion时，成功使版本增加，陈旧版本409。未知写入结果先按ID或业务编码回查，重复409不代表回执重放。列表非快照；科室/资源对象仍需同租户与路径范围校验。",
-        "operationId" : "read_5",
+        "operationId" : "read_6",
         "parameters" : [ {
           "name" : "tenantId",
           "in" : "path",
@@ -1326,14 +1408,14 @@
           "400" : {
             "description" : "参数、字段或格式非法"
           },
-          "403" : {
-            "description" : "角色无权或跨租户"
-          },
           "404" : {
             "description" : "本租户/科室下对象不存在"
           },
           "409" : {
             "description" : "Conflict"
+          },
+          "403" : {
+            "description" : "角色无权或跨租户"
           },
           "200" : {
             "description" : "OK",
@@ -1432,14 +1514,14 @@
           "400" : {
             "description" : "参数、字段或格式非法"
           },
-          "403" : {
-            "description" : "角色无权或跨租户"
-          },
           "404" : {
             "description" : "本租户/科室下对象不存在"
           },
           "409" : {
             "description" : "重复业务编码、绑定或版本冲突（适用写操作）"
+          },
+          "403" : {
+            "description" : "角色无权或跨租户"
           },
           "200" : {
             "description" : "OK",
@@ -1468,7 +1550,7 @@
         "tags" : [ "医疗资源与规则" ],
         "summary" : "GET /api/tenants/{tenantId}/exam-items/{id}/dependencies",
         "description" : "以实际数据库为权威。需要有效会话。仅本租户ADMIN；路径/正文不能授予身份。 修改使用expectedVersion时，成功使版本增加，陈旧版本409。未知写入结果先按ID或业务编码回查，重复409不代表回执重放。列表非快照；科室/资源对象仍需同租户与路径范围校验。",
-        "operationId" : "read_6",
+        "operationId" : "read_7",
         "parameters" : [ {
           "name" : "tenantId",
           "in" : "path",
@@ -1490,14 +1572,14 @@
           "400" : {
             "description" : "参数、字段或格式非法"
           },
-          "403" : {
-            "description" : "角色无权或跨租户"
-          },
           "404" : {
             "description" : "本租户/科室下对象不存在"
           },
           "409" : {
             "description" : "Conflict"
+          },
+          "403" : {
+            "description" : "角色无权或跨租户"
           },
           "200" : {
             "description" : "OK",
@@ -1556,14 +1638,14 @@
           "400" : {
             "description" : "参数、字段或格式非法"
           },
-          "403" : {
-            "description" : "角色无权或跨租户"
-          },
           "404" : {
             "description" : "本租户/科室下对象不存在"
           },
           "409" : {
             "description" : "重复业务编码、绑定或版本冲突（适用写操作）"
+          },
+          "403" : {
+            "description" : "角色无权或跨租户"
           },
           "200" : {
             "description" : "OK",
@@ -1840,7 +1922,7 @@
         "tags" : [ "医疗资源与规则" ],
         "summary" : "GET /api/tenants/{tenantId}/departments/{departmentId}/staff/{staffId}/resource",
         "description" : "以实际数据库为权威。需要有效会话。仅本租户ADMIN；路径/正文不能授予身份。 修改使用expectedVersion时，成功使版本增加，陈旧版本409。未知写入结果先按ID或业务编码回查，重复409不代表回执重放。列表非快照；科室/资源对象仍需同租户与路径范围校验。",
-        "operationId" : "read_7",
+        "operationId" : "read_8",
         "parameters" : [ {
           "name" : "tenantId",
           "in" : "path",
@@ -1870,14 +1952,14 @@
           "400" : {
             "description" : "参数、字段或格式非法"
           },
-          "403" : {
-            "description" : "角色无权或跨租户"
-          },
           "404" : {
             "description" : "本租户/科室下对象不存在"
           },
           "409" : {
             "description" : "Conflict"
+          },
+          "403" : {
+            "description" : "角色无权或跨租户"
           },
           "200" : {
             "description" : "OK",
@@ -1960,14 +2042,14 @@
           "400" : {
             "description" : "参数、字段或格式非法"
           },
-          "403" : {
-            "description" : "角色无权或跨租户"
-          },
           "404" : {
             "description" : "本租户/科室下对象不存在"
           },
           "409" : {
             "description" : "重复业务编码、绑定或版本冲突（适用写操作）"
+          },
+          "403" : {
+            "description" : "角色无权或跨租户"
           },
           "200" : {
             "description" : "OK",
@@ -2043,14 +2125,14 @@
           "400" : {
             "description" : "参数、字段或格式非法"
           },
-          "403" : {
-            "description" : "角色无权或跨租户"
-          },
           "404" : {
             "description" : "本租户/科室下对象不存在"
           },
           "409" : {
             "description" : "重复业务编码、绑定或版本冲突（适用写操作）"
+          },
+          "403" : {
+            "description" : "角色无权或跨租户"
           },
           "201" : {
             "description" : "创建成功，Location为详情路径",
@@ -2079,7 +2161,7 @@
         "tags" : [ "医疗资源与规则" ],
         "summary" : "GET /api/tenants/{tenantId}/departments/{departmentId}/staff/{staffId}/resource/qualifications",
         "description" : "以实际数据库为权威。需要有效会话。仅本租户ADMIN；路径/正文不能授予身份。 修改使用expectedVersion时，成功使版本增加，陈旧版本409。未知写入结果先按ID或业务编码回查，重复409不代表回执重放。列表非快照；科室/资源对象仍需同租户与路径范围校验。",
-        "operationId" : "read_8",
+        "operationId" : "read_9",
         "parameters" : [ {
           "name" : "tenantId",
           "in" : "path",
@@ -2109,14 +2191,14 @@
           "400" : {
             "description" : "参数、字段或格式非法"
           },
-          "403" : {
-            "description" : "角色无权或跨租户"
-          },
           "404" : {
             "description" : "本租户/科室下对象不存在"
           },
           "409" : {
             "description" : "Conflict"
+          },
+          "403" : {
+            "description" : "角色无权或跨租户"
           },
           "200" : {
             "description" : "OK",
@@ -2214,14 +2296,14 @@
           "400" : {
             "description" : "参数、字段或格式非法"
           },
-          "403" : {
-            "description" : "角色无权或跨租户"
-          },
           "404" : {
             "description" : "本租户/科室下对象不存在"
           },
           "409" : {
             "description" : "重复业务编码、绑定或版本冲突（适用写操作）"
+          },
+          "403" : {
+            "description" : "角色无权或跨租户"
           },
           "200" : {
             "description" : "OK",
@@ -2250,7 +2332,7 @@
         "tags" : [ "医疗资源与规则" ],
         "summary" : "GET /api/tenants/{tenantId}/departments/{departmentId}/rooms/{id}/supported-exam-items",
         "description" : "以实际数据库为权威。需要有效会话。仅本租户ADMIN；路径/正文不能授予身份。 修改使用expectedVersion时，成功使版本增加，陈旧版本409。未知写入结果先按ID或业务编码回查，重复409不代表回执重放。列表非快照；科室/资源对象仍需同租户与路径范围校验。",
-        "operationId" : "read_9",
+        "operationId" : "read_10",
         "parameters" : [ {
           "name" : "tenantId",
           "in" : "path",
@@ -2283,11 +2365,11 @@
           "409" : {
             "description" : "Conflict"
           },
-          "403" : {
-            "description" : "角色无权或跨租户"
-          },
           "404" : {
             "description" : "本租户/科室下对象不存在"
+          },
+          "403" : {
+            "description" : "角色无权或跨租户"
           },
           "200" : {
             "description" : "OK",
@@ -2378,11 +2460,11 @@
           "409" : {
             "description" : "重复业务编码、绑定或版本冲突（适用写操作）"
           },
-          "403" : {
-            "description" : "角色无权或跨租户"
-          },
           "404" : {
             "description" : "本租户/科室下对象不存在"
+          },
+          "403" : {
+            "description" : "角色无权或跨租户"
           },
           "200" : {
             "description" : "OK",
@@ -2411,7 +2493,7 @@
         "tags" : [ "医疗资源与规则" ],
         "summary" : "GET /api/tenants/{tenantId}/departments/{departmentId}/rooms/{id}/compatible-equipment",
         "description" : "以实际数据库为权威。需要有效会话。仅本租户ADMIN；路径/正文不能授予身份。 修改使用expectedVersion时，成功使版本增加，陈旧版本409。未知写入结果先按ID或业务编码回查，重复409不代表回执重放。列表非快照；科室/资源对象仍需同租户与路径范围校验。",
-        "operationId" : "read_10",
+        "operationId" : "read_11",
         "parameters" : [ {
           "name" : "tenantId",
           "in" : "path",
@@ -2444,11 +2526,11 @@
           "409" : {
             "description" : "Conflict"
           },
-          "403" : {
-            "description" : "角色无权或跨租户"
-          },
           "404" : {
             "description" : "本租户/科室下对象不存在"
+          },
+          "403" : {
+            "description" : "角色无权或跨租户"
           },
           "200" : {
             "description" : "OK",
@@ -2539,11 +2621,11 @@
           "409" : {
             "description" : "重复业务编码、绑定或版本冲突（适用写操作）"
           },
-          "403" : {
-            "description" : "角色无权或跨租户"
-          },
           "404" : {
             "description" : "本租户/科室下对象不存在"
+          },
+          "403" : {
+            "description" : "角色无权或跨租户"
           },
           "200" : {
             "description" : "OK",
@@ -2572,7 +2654,7 @@
         "tags" : [ "医疗资源与规则" ],
         "summary" : "GET /api/tenants/{tenantId}/departments/{departmentId}/equipment/{id}/capabilities",
         "description" : "以实际数据库为权威。需要有效会话。仅本租户ADMIN；路径/正文不能授予身份。 修改使用expectedVersion时，成功使版本增加，陈旧版本409。未知写入结果先按ID或业务编码回查，重复409不代表回执重放。列表非快照；科室/资源对象仍需同租户与路径范围校验。",
-        "operationId" : "read_11",
+        "operationId" : "read_12",
         "parameters" : [ {
           "name" : "tenantId",
           "in" : "path",
@@ -2605,11 +2687,11 @@
           "409" : {
             "description" : "Conflict"
           },
-          "403" : {
-            "description" : "角色无权或跨租户"
-          },
           "404" : {
             "description" : "本租户/科室下对象不存在"
+          },
+          "403" : {
+            "description" : "角色无权或跨租户"
           },
           "200" : {
             "description" : "OK",
@@ -2699,11 +2781,11 @@
           "409" : {
             "description" : "重复业务编码、绑定或版本冲突（适用写操作）"
           },
-          "403" : {
-            "description" : "角色无权或跨租户"
-          },
           "404" : {
             "description" : "本租户/科室下对象不存在"
+          },
+          "403" : {
+            "description" : "角色无权或跨租户"
           },
           "200" : {
             "description" : "OK",
@@ -3441,16 +3523,30 @@
             "description" : "字段缺失/未知/类型错误、重复项、超20项、window非法/超微秒/跨度>168小时或选择格式非法"
           },
           "503" : {
-            "description" : "真实数据库/快照读取失败、读取超时、规则生效时钟不可判定，或无法在响应字节/计算预算内形成最小合法响应（无业务体）；绝不伪装为空配置域或READY，也不输出超限200或截断JSON"
-          },
-          "403" : {
-            "description" : "非ADMIN或跨租户"
+            "description" : "COMPUTE_BUSY / ADMISSION_CAPACITY / DB_POOL_OVERLOADED 或原服务不可用；有界拒绝，已接收预约进度按FAILED收口，不表示无解。",
+            "headers" : {
+              "Retry-After" : {
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/OverloadAdmissionError"
+                }
+              }
+            }
           },
           "404" : {
             "description" : "同租户订单或条目不存在"
           },
           "409" : {
             "description" : "修订陈旧、发布引用变化、摘要不符或指定组合/定向替代不属于冻结策略"
+          },
+          "403" : {
+            "description" : "非ADMIN或跨租户"
           },
           "200" : {
             "description" : "只读诊断完成；含UNKNOWN/INCOMPLETE亦为200。不是预约成功或可承诺时段",
@@ -3468,6 +3564,24 @@
               "*/*" : {
                 "schema" : {
                   "$ref" : "#/components/schemas/ResourceSearchResult"
+                }
+              }
+            }
+          },
+          "429" : {
+            "description" : "RATE_LIMITED；用户操作与机构共享双桶原子准入；不改变业务事实。Redis不可用时本实例保守有界降级。SSE仅按开连接计费。",
+            "headers" : {
+              "Retry-After" : {
+                "description" : "至少1秒",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/OverloadAdmissionError"
                 }
               }
             }
@@ -4101,6 +4215,130 @@
         } ]
       }
     },
+    "/api/tenants/{tenantId}/notification-jobs/{jobRef}/retry" : {
+      "post" : {
+        "tags" : [ "机构与用户" ],
+        "summary" : "授权重排一次仍有效的瞬态失败通知",
+        "description" : "仅ADMIN；UUID Idempotency-Key必填，严格正文仅expectedFence十进制字符串。先复核原事实和送达回执，同根推进栅栏并审计；不直接发送或重做预约。每任务仅一次人工重排。",
+        "operationId" : "retry",
+        "parameters" : [ {
+          "name" : "tenantId",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        }, {
+          "name" : "jobRef",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        }, {
+          "name" : "Idempotency-Key",
+          "in" : "header",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/NotificationRetryRequest"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "400" : {
+            "description" : "严格参数或游标格式非法",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProgressRetryError"
+                }
+              }
+            }
+          },
+          "401" : {
+            "description" : "会话缺失、撤销或过期"
+          },
+          "403" : {
+            "description" : "角色无权或跨租户"
+          },
+          "404" : {
+            "description" : "对象不在本人/事故范围或尚未登记",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProgressRetryError"
+                }
+              }
+            }
+          },
+          "409" : {
+            "description" : "未来游标、陈旧栅栏、异体命令或来源不再有效",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProgressRetryError"
+                }
+              }
+            }
+          },
+          "503" : {
+            "description" : "权威数据暂不可用",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProgressRetryError"
+                }
+              }
+            }
+          },
+          "202" : {
+            "description" : "首次合法重排",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/NotificationRetryReceipt"
+                }
+              }
+            }
+          },
+          "201" : {
+            "description" : "创建成功，Location为详情路径",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/NotificationRetryReceipt"
+                }
+              }
+            }
+          },
+          "200" : {
+            "description" : "同键同体原回执",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/NotificationRetryReceipt"
+                }
+              }
+            }
+          }
+        },
+        "security" : [ {
+          "bearerAuth" : [ ]
+        } ]
+      }
+    },
     "/api/tenants/{tenantId}/me/recovery-consents/{requestId}/decisions" : {
       "post" : {
         "tags" : [ "机构与用户" ],
@@ -4548,6 +4786,41 @@
           },
           "500" : {
             "description" : "数据库等内部异常，事务回滚"
+          },
+          "429" : {
+            "description" : "RATE_LIMITED；用户操作与机构共享双桶原子准入；不改变业务事实。Redis不可用时本实例保守有界降级。SSE仅按开连接计费。",
+            "headers" : {
+              "Retry-After" : {
+                "description" : "至少1秒",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/OverloadAdmissionError"
+                }
+              }
+            }
+          },
+          "503" : {
+            "description" : "COMPUTE_BUSY / ADMISSION_CAPACITY / DB_POOL_OVERLOADED 或原服务不可用；有界拒绝，已接收预约进度按FAILED收口，不表示无解。",
+            "headers" : {
+              "Retry-After" : {
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/OverloadAdmissionError"
+                }
+              }
+            }
           }
         },
         "security" : [ {
@@ -4656,6 +4929,23 @@
               "*/*" : {
                 "schema" : {
                   "$ref" : "#/components/schemas/HoldResult"
+                }
+              }
+            }
+          },
+          "429" : {
+            "description" : "HOLD_COOLDOWN：本人15分钟内3次BOOKING/AGENT预占自然到期未确认；含retryAt、OFFLINE_SERVICE_DESK；同键历史成功先重放，候补邀请不计冷却。",
+            "headers" : {
+              "Retry-After" : {
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/BookingErrorResponse"
                 }
               }
             }
@@ -5195,6 +5485,15 @@
             "type" : "string",
             "format" : "uuid"
           }
+        }, {
+          "name" : "X-Progress-Id",
+          "in" : "header",
+          "description" : "可选客户端随机UUID关联标识，仅本人进度，不改变同步协议；重复登记409",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
         } ],
         "requestBody" : {
           "content" : {
@@ -5268,11 +5567,36 @@
             }
           },
           "503" : {
-            "description" : "数据库快照不可用或规则生效时钟不可判定",
-            "content" : {
-              "*/*" : {
+            "description" : "COMPUTE_BUSY / ADMISSION_CAPACITY / DB_POOL_OVERLOADED 或原服务不可用；有界拒绝，已接收预约进度按FAILED收口，不表示无解。",
+            "headers" : {
+              "Retry-After" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/GeneratePlansResult"
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/OverloadAdmissionError"
+                }
+              }
+            }
+          },
+          "429" : {
+            "description" : "RATE_LIMITED；用户操作与机构共享双桶原子准入；不改变业务事实。Redis不可用时本实例保守有界降级。SSE仅按开连接计费。",
+            "headers" : {
+              "Retry-After" : {
+                "description" : "至少1秒",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/OverloadAdmissionError"
                 }
               }
             }
@@ -5324,14 +5648,14 @@
           "400" : {
             "description" : "参数、字段或格式非法"
           },
-          "403" : {
-            "description" : "角色无权或跨租户"
-          },
           "404" : {
             "description" : "本租户/科室下对象不存在"
           },
           "409" : {
             "description" : "Conflict"
+          },
+          "403" : {
+            "description" : "角色无权或跨租户"
           },
           "200" : {
             "description" : "OK",
@@ -5409,14 +5733,14 @@
           "400" : {
             "description" : "参数、字段或格式非法"
           },
-          "403" : {
-            "description" : "角色无权或跨租户"
-          },
           "404" : {
             "description" : "本租户/科室下对象不存在"
           },
           "409" : {
             "description" : "重复业务编码、绑定或版本冲突（适用写操作）"
+          },
+          "403" : {
+            "description" : "角色无权或跨租户"
           },
           "201" : {
             "description" : "创建成功，Location为详情路径",
@@ -5467,7 +5791,7 @@
           "in" : "query",
           "required" : false,
           "schema" : {
-            "maximum" : 100,
+            "maximum" : 50,
             "minimum" : 1,
             "type" : "integer",
             "format" : "int32",
@@ -6411,11 +6735,36 @@
             }
           },
           "503" : {
-            "description" : "数据库快照、连接池或时钟不可用",
-            "content" : {
-              "*/*" : {
+            "description" : "COMPUTE_BUSY / ADMISSION_CAPACITY / DB_POOL_OVERLOADED 或原服务不可用；有界拒绝，已接收预约进度按FAILED收口，不表示无解。",
+            "headers" : {
+              "Retry-After" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/GenerateChangePlansResult"
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/OverloadAdmissionError"
+                }
+              }
+            }
+          },
+          "429" : {
+            "description" : "RATE_LIMITED；用户操作与机构共享双桶原子准入；不改变业务事实。Redis不可用时本实例保守有界降级。SSE仅按开连接计费。",
+            "headers" : {
+              "Retry-After" : {
+                "description" : "至少1秒",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/OverloadAdmissionError"
                 }
               }
             }
@@ -7819,7 +8168,7 @@
         "tags" : [ "机构与用户" ],
         "summary" : "GET /api/tenants/{tenantId}/resources/{kind}/{id}/safety",
         "description" : "以实际数据库为权威。需要有效会话。仅本租户ADMIN；路径/正文不能授予身份。 修改使用expectedVersion时，成功使版本增加，陈旧版本409。未知写入结果先按ID或业务编码回查，重复409不代表回执重放。列表非快照；科室/资源对象仍需同租户与路径范围校验。",
-        "operationId" : "read_12",
+        "operationId" : "read_13",
         "parameters" : [ {
           "name" : "tenantId",
           "in" : "path",
@@ -7849,14 +8198,14 @@
           "400" : {
             "description" : "参数、字段或格式非法"
           },
-          "403" : {
-            "description" : "角色无权或跨租户"
-          },
           "404" : {
             "description" : "本租户/科室下对象不存在"
           },
           "409" : {
             "description" : "Conflict"
+          },
+          "403" : {
+            "description" : "角色无权或跨租户"
           },
           "200" : {
             "description" : "OK",
@@ -8180,6 +8529,410 @@
         } ]
       }
     },
+    "/api/tenants/{tenantId}/operations/summary" : {
+      "get" : {
+        "tags" : [ "机构运行观测" ],
+        "summary" : "本机构运行摘要",
+        "description" : "仅ADMIN。同一PG时间聚合本机构四类队列互斥状态；近5分钟HTTP根完成持久样本的吞吐、失败数及nearest-rank P95。无样本延迟为null；不披露全局负载、实例地址或患者详情。模型Token为NOT_RUN。",
+        "operationId" : "summary",
+        "parameters" : [ {
+          "name" : "tenantId",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        } ],
+        "responses" : {
+          "400" : {
+            "description" : "INVALID_QUERY：参数、枚举、时间窗口或绑定游标非法",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/TenantOperationError"
+                }
+              }
+            }
+          },
+          "401" : {
+            "description" : "未登录或会话已失效",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/TenantOperationError"
+                }
+              }
+            }
+          },
+          "403" : {
+            "description" : "非ADMIN或跨租户",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/TenantOperationError"
+                }
+              }
+            }
+          },
+          "503" : {
+            "description" : "SOURCE_UNAVAILABLE：权威数据暂不可读；认证连接许可耗尽时DB_POOL_OVERLOADED。不会返回伪造空摘要。",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/TenantOperationError"
+                }
+              }
+            }
+          },
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/TenantOperationSummary"
+                }
+              }
+            }
+          }
+        },
+        "security" : [ {
+          "bearerAuth" : [ ]
+        } ]
+      }
+    },
+    "/api/tenants/{tenantId}/operations/events" : {
+      "get" : {
+        "tags" : [ "机构运行观测" ],
+        "summary" : "本机构异常及Trace查询",
+        "description" : "仅ADMIN。默认最近1小时异常；指定traceId返回该机构链路阶段，跨租户trace为空。from/to范围最多24小时，固定窗口键集游标绑定租户及规范过滤条件；limit默认20、最多50。id/elapsedUs是int64十进制字符串。不返回实体引用、正文、SQL、堆栈或凭证。",
+        "operationId" : "events",
+        "parameters" : [ {
+          "name" : "tenantId",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        }, {
+          "name" : "traceId",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        }, {
+          "name" : "operation",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "enum" : [ "HTTP", "SEARCH", "SOLVE", "VERIFY", "BOOKING", "OUTBOX", "MQ", "INBOX", "NOTICE", "AGENT", "TOOL" ]
+          }
+        }, {
+          "name" : "outcome",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "enum" : [ "OK", "COMMITTED", "REPLAY", "REJECTED", "FAILED", "UNKNOWN", "DEDUPLICATED", "DEGRADED" ]
+          }
+        }, {
+          "name" : "from",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }, {
+          "name" : "to",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }, {
+          "name" : "limit",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "maximum" : 50,
+            "minimum" : 1,
+            "type" : "integer",
+            "format" : "int32",
+            "default" : 20
+          }
+        }, {
+          "name" : "cursor",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "maxLength" : 2048,
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "400" : {
+            "description" : "INVALID_QUERY：参数、枚举、时间窗口或绑定游标非法",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/TenantOperationError"
+                }
+              }
+            }
+          },
+          "401" : {
+            "description" : "未登录或会话已失效",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/TenantOperationError"
+                }
+              }
+            }
+          },
+          "403" : {
+            "description" : "非ADMIN或跨租户",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/TenantOperationError"
+                }
+              }
+            }
+          },
+          "503" : {
+            "description" : "SOURCE_UNAVAILABLE：权威数据暂不可读；认证连接许可耗尽时DB_POOL_OVERLOADED。不会返回伪造空摘要。",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/TenantOperationError"
+                }
+              }
+            }
+          },
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/TenantOperationPage"
+                }
+              }
+            }
+          }
+        },
+        "security" : [ {
+          "bearerAuth" : [ ]
+        } ]
+      }
+    },
+    "/api/tenants/{tenantId}/notifications" : {
+      "get" : {
+        "tags" : [ "机构与用户" ],
+        "summary" : "查询本人通知、未读数量和历史分页",
+        "description" : "仅PATIENT本人；路径租户不授予权限；Cache-Control: no-store。同一RR快照，limit为1～50；游标绑定本人、租户与筛选。GET不修改已读，不触发业务；历史已取代内容不提供操作入口。版本为十进制字符串。",
+        "operationId" : "list_1",
+        "parameters" : [ {
+          "name" : "tenantId",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        }, {
+          "name" : "unreadOnly",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "boolean",
+            "default" : false
+          }
+        }, {
+          "name" : "limit",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "maximum" : 50,
+            "minimum" : 1,
+            "type" : "integer",
+            "format" : "int32",
+            "default" : 20
+          }
+        }, {
+          "name" : "cursor",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "maxLength" : 512,
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/PatientNoticePage"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "参数、游标或正文非法",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/PatientNoticeError"
+                }
+              }
+            }
+          },
+          "401" : {
+            "description" : "会话缺失、撤销或过期"
+          },
+          "403" : {
+            "description" : "角色无权或跨租户"
+          },
+          "404" : {
+            "description" : "他人通知与不存在均404",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/PatientNoticeError"
+                }
+              }
+            }
+          },
+          "503" : {
+            "description" : "权威查询暂不可用或过载",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/PatientNoticeError"
+                }
+              }
+            }
+          }
+        },
+        "security" : [ {
+          "bearerAuth" : [ ]
+        } ]
+      }
+    },
+    "/api/tenants/{tenantId}/notification-jobs" : {
+      "get" : {
+        "tags" : [ "机构与用户" ],
+        "summary" : "查询同租户通知失败任务最小摘要",
+        "description" : "仅ADMIN。默认DEAD，单状态筛选、dueAt/jobRef键集分页，limit1～50。无患者标识、事件ID、正文或载荷；canRetry仅提示。",
+        "operationId" : "jobs",
+        "parameters" : [ {
+          "name" : "tenantId",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        }, {
+          "name" : "state",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "default" : "DEAD",
+            "enum" : [ "READY", "RUNNING", "RETRY", "DONE", "SUPPRESSED", "DEAD" ]
+          }
+        }, {
+          "name" : "limit",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "maximum" : 50,
+            "minimum" : 1,
+            "type" : "integer",
+            "format" : "int32",
+            "default" : 20
+          }
+        }, {
+          "name" : "cursor",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "maxLength" : 512,
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "400" : {
+            "description" : "严格参数或游标格式非法",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProgressRetryError"
+                }
+              }
+            }
+          },
+          "401" : {
+            "description" : "会话缺失、撤销或过期"
+          },
+          "403" : {
+            "description" : "角色无权或跨租户"
+          },
+          "404" : {
+            "description" : "对象不在本人/事故范围或尚未登记",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProgressRetryError"
+                }
+              }
+            }
+          },
+          "409" : {
+            "description" : "未来游标、陈旧栅栏、异体命令或来源不再有效",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProgressRetryError"
+                }
+              }
+            }
+          },
+          "503" : {
+            "description" : "权威数据暂不可用",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProgressRetryError"
+                }
+              }
+            }
+          },
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/NotificationFailurePage"
+                }
+              }
+            }
+          }
+        },
+        "security" : [ {
+          "bearerAuth" : [ ]
+        } ]
+      }
+    },
     "/api/tenants/{tenantId}/me/recovery-consents" : {
       "get" : {
         "tags" : [ "机构与用户" ],
@@ -8458,6 +9211,151 @@
         } ]
       }
     },
+    "/api/tenants/{tenantId}/incidents/{incidentId}/recovery-plans/{jobId}/events" : {
+      "get" : {
+        "tags" : [ "机构与用户" ],
+        "summary" : "恢复事故重排求解进度",
+        "description" : "仅原事故范围OPERATOR，重验科室、组、代次和任务关联。Last-Event-ID为RECOVERY/UUID/十进制序号。失效仅提示重新查询；不含患者、候选或审批信息。",
+        "operationId" : "recovery",
+        "parameters" : [ {
+          "name" : "tenantId",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        }, {
+          "name" : "incidentId",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        }, {
+          "name" : "jobId",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        }, {
+          "name" : "Last-Event-ID",
+          "in" : "header",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "400" : {
+            "description" : "严格参数或游标格式非法",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProgressRetryError"
+                }
+              }
+            }
+          },
+          "401" : {
+            "description" : "会话缺失、撤销或过期"
+          },
+          "403" : {
+            "description" : "角色无权或跨租户"
+          },
+          "404" : {
+            "description" : "对象不在本人/事故范围或尚未登记",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProgressRetryError"
+                }
+              }
+            }
+          },
+          "409" : {
+            "description" : "未来游标、陈旧栅栏、异体命令或来源不再有效",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProgressRetryError"
+                }
+              }
+            }
+          },
+          "503" : {
+            "description" : "COMPUTE_BUSY / ADMISSION_CAPACITY / DB_POOL_OVERLOADED 或原服务不可用；有界拒绝，已接收预约进度按FAILED收口，不表示无解。",
+            "headers" : {
+              "Retry-After" : {
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "anyOf" : [ {
+                    "$ref" : "#/components/schemas/OverloadAdmissionError"
+                  }, {
+                    "$ref" : "#/components/schemas/ProgressRetryError"
+                  } ]
+                }
+              }
+            }
+          },
+          "200" : {
+            "description" : "有界SSE连接",
+            "content" : {
+              "text/event-stream" : {
+                "schema" : {
+                  "type" : "string",
+                  "description" : "event snapshot/reset/progress；id=kind/streamUUID/seq；headSeq/seq均十进制字符串。仅有限状态码，无患者、候选或审批详情。心跳无id，重放每页最多64，累计落后>512或缺口时reset。"
+                }
+              }
+            }
+          },
+          "204" : {
+            "description" : "终态且游标追平，无响应体"
+          },
+          "429" : {
+            "description" : "RATE_LIMITED；用户操作与机构共享双桶原子准入；不改变业务事实。Redis不可用时本实例保守有界降级。SSE仅按开连接计费。",
+            "headers" : {
+              "Retry-After" : {
+                "description" : "至少1秒",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/OverloadAdmissionError"
+                }
+              }
+            }
+          }
+        },
+        "security" : [ {
+          "bearerAuth" : [ ]
+        } ],
+        "x-sse-data-schemas" : {
+          "reset" : {
+            "$ref" : "#/components/schemas/SolveProgressSnapshot"
+          },
+          "snapshot" : {
+            "$ref" : "#/components/schemas/SolveProgressSnapshot"
+          },
+          "progress" : {
+            "$ref" : "#/components/schemas/SolveProgressEvent"
+          }
+        }
+      }
+    },
     "/api/tenants/{tenantId}/holds/{holdId}" : {
       "get" : {
         "tags" : [ "患者本人预约与预占" ],
@@ -8579,7 +9477,7 @@
           "in" : "query",
           "required" : false,
           "schema" : {
-            "maximum" : 100,
+            "maximum" : 50,
             "minimum" : 1,
             "type" : "integer",
             "format" : "int32",
@@ -8694,7 +9592,7 @@
         "tags" : [ "机构与用户" ],
         "summary" : "读取任务单及规则修订",
         "description" : "仅ADMIN。省略revision取最新，指定正整数读取完整历史。没有修改/删除检查集合接口；currentRules不是预约状态。",
-        "operationId" : "read_13",
+        "operationId" : "read_14",
         "parameters" : [ {
           "name" : "tenantId",
           "in" : "path",
@@ -8758,6 +9656,151 @@
         } ]
       }
     },
+    "/api/tenants/{tenantId}/exam-orders/{orderId}/plan-progress/{progressId}/events" : {
+      "get" : {
+        "tags" : [ "机构与用户" ],
+        "summary" : "恢复本人普通预约求解进度",
+        "description" : "仅PATIENT本人订单。X-Progress-Id登记前404；进度仅表示计划生成，未预占。Last-Event-ID为BOOKING/UUID/十进制序号；支持snapshot/reset和最多64条连续重放，终态追平204。掉线不取消同步请求。",
+        "operationId" : "booking",
+        "parameters" : [ {
+          "name" : "tenantId",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        }, {
+          "name" : "orderId",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        }, {
+          "name" : "progressId",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        }, {
+          "name" : "Last-Event-ID",
+          "in" : "header",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "400" : {
+            "description" : "严格参数或游标格式非法",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProgressRetryError"
+                }
+              }
+            }
+          },
+          "401" : {
+            "description" : "会话缺失、撤销或过期"
+          },
+          "403" : {
+            "description" : "角色无权或跨租户"
+          },
+          "404" : {
+            "description" : "对象不在本人/事故范围或尚未登记",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProgressRetryError"
+                }
+              }
+            }
+          },
+          "409" : {
+            "description" : "未来游标、陈旧栅栏、异体命令或来源不再有效",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProgressRetryError"
+                }
+              }
+            }
+          },
+          "503" : {
+            "description" : "COMPUTE_BUSY / ADMISSION_CAPACITY / DB_POOL_OVERLOADED 或原服务不可用；有界拒绝，已接收预约进度按FAILED收口，不表示无解。",
+            "headers" : {
+              "Retry-After" : {
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "anyOf" : [ {
+                    "$ref" : "#/components/schemas/OverloadAdmissionError"
+                  }, {
+                    "$ref" : "#/components/schemas/ProgressRetryError"
+                  } ]
+                }
+              }
+            }
+          },
+          "200" : {
+            "description" : "有界SSE连接，no-store",
+            "content" : {
+              "text/event-stream" : {
+                "schema" : {
+                  "type" : "string",
+                  "description" : "event snapshot/reset/progress；id=kind/streamUUID/seq；headSeq/seq均十进制字符串。仅有限状态码，无患者、候选或审批详情。心跳无id，重放每页最多64，累计落后>512或缺口时reset。"
+                }
+              }
+            }
+          },
+          "204" : {
+            "description" : "终态且游标追平，无响应体"
+          },
+          "429" : {
+            "description" : "RATE_LIMITED；用户操作与机构共享双桶原子准入；不改变业务事实。Redis不可用时本实例保守有界降级。SSE仅按开连接计费。",
+            "headers" : {
+              "Retry-After" : {
+                "description" : "至少1秒",
+                "schema" : {
+                  "type" : "string"
+                }
+              }
+            },
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/OverloadAdmissionError"
+                }
+              }
+            }
+          }
+        },
+        "security" : [ {
+          "bearerAuth" : [ ]
+        } ],
+        "x-sse-data-schemas" : {
+          "reset" : {
+            "$ref" : "#/components/schemas/SolveProgressSnapshot"
+          },
+          "snapshot" : {
+            "$ref" : "#/components/schemas/SolveProgressSnapshot"
+          },
+          "progress" : {
+            "$ref" : "#/components/schemas/SolveProgressEvent"
+          }
+        }
+      }
+    },
     "/api/tenants/{tenantId}/exam-items/by-code/{code}" : {
       "get" : {
         "tags" : [ "医疗资源与规则" ],
@@ -8784,14 +9827,14 @@
           "400" : {
             "description" : "参数、字段或格式非法"
           },
-          "403" : {
-            "description" : "角色无权或跨租户"
-          },
           "404" : {
             "description" : "本租户/科室下对象不存在"
           },
           "409" : {
             "description" : "Conflict"
+          },
+          "403" : {
+            "description" : "角色无权或跨租户"
           },
           "200" : {
             "description" : "OK",
@@ -9555,6 +10598,38 @@
   },
   "components" : {
     "schemas" : {
+      "ProgressRetryError" : {
+        "required" : [ "code", "message" ],
+        "type" : "object",
+        "properties" : {
+          "code" : {
+            "pattern" : "^[A-Z_]+$",
+            "type" : "string"
+          },
+          "message" : {
+            "type" : "string"
+          }
+        }
+      },
+      "TenantOperationError" : {
+        "required" : [ "code" ],
+        "type" : "object",
+        "properties" : {
+          "code" : {
+            "maxLength" : 32,
+            "minLength" : 2,
+            "pattern" : "^[a-z][a-z0-9-]{1,31}$",
+            "type" : "string",
+            "description" : "机构内业务编码；不以姓名代替唯一身份",
+            "example" : "synthetic-01",
+            "enum" : [ "INVALID_QUERY", "FORBIDDEN", "SOURCE_UNAVAILABLE", "DB_POOL_OVERLOADED" ]
+          },
+          "reason" : {
+            "type" : "string",
+            "description" : "仅认证阶段DB许可耗尽时返回DB_POOL_OVERLOADED"
+          }
+        }
+      },
       "ResourceQuotaDefinitionPut" : {
         "required" : [ "expectedVersion", "generalCapacity", "reservedCapacity", "zoneId" ],
         "type" : "object",
@@ -9977,6 +11052,21 @@
             "description" : "新密码，至少12 Java字符且最多72 UTF-8字节，不得与当前密码相同",
             "format" : "password",
             "writeOnly" : true
+          }
+        }
+      },
+      "PatientNoticeRead" : {
+        "type" : "object",
+        "properties" : {
+          "id" : {
+            "type" : "string",
+            "description" : "对象不可变UUID；与业务编码区分",
+            "format" : "uuid"
+          },
+          "readAt" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：readAt",
+            "format" : "date-time"
           }
         }
       },
@@ -12095,6 +13185,37 @@
           }
         }
       },
+      "NotificationRetryReceipt" : {
+        "type" : "object",
+        "properties" : {
+          "jobRef" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：jobRef",
+            "format" : "uuid"
+          },
+          "oldFence" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：oldFence"
+          },
+          "newFence" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：newFence"
+          },
+          "decision" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：decision"
+          },
+          "decidedAt" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：decidedAt",
+            "format" : "date-time"
+          },
+          "replayed" : {
+            "type" : "boolean",
+            "description" : "实际响应/请求字段：replayed"
+          }
+        }
+      },
       "ConsentDecisionRequest" : {
         "type" : "object",
         "properties" : {
@@ -12476,6 +13597,17 @@
           "canReplan" : {
             "type" : "boolean",
             "description" : "是否建议患者重新生成候选方案"
+          },
+          "retryAt" : {
+            "type" : "string",
+            "description" : "冷却结束UTC；届时仍须重新验证",
+            "format" : "date-time",
+            "nullable" : true
+          },
+          "assistance" : {
+            "type" : "string",
+            "description" : "线下服务台指引标识",
+            "nullable" : true
           }
         }
       },
@@ -14953,6 +16085,340 @@
           }
         }
       },
+      "TenantOperationQueue" : {
+        "type" : "object",
+        "properties" : {
+          "queue" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：queue"
+          },
+          "ready" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：ready"
+          },
+          "deferred" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：deferred"
+          },
+          "leased" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：leased"
+          },
+          "overdue" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：overdue"
+          },
+          "failed" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：failed"
+          },
+          "oldestReadyAgeMs" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：oldestReadyAgeMs"
+          }
+        }
+      },
+      "TenantOperationSummary" : {
+        "type" : "object",
+        "properties" : {
+          "sampledAt" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：sampledAt",
+            "format" : "date-time"
+          },
+          "components" : {
+            "type" : "object",
+            "additionalProperties" : {
+              "type" : "string"
+            },
+            "description" : "实际响应/请求字段：components"
+          },
+          "queues" : {
+            "type" : "array",
+            "description" : "实际响应/请求字段：queues",
+            "items" : {
+              "$ref" : "#/components/schemas/TenantOperationQueue"
+            }
+          },
+          "window" : {
+            "$ref" : "#/components/schemas/TenantOperationWindow"
+          },
+          "modelTokenObservation" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：modelTokenObservation"
+          }
+        }
+      },
+      "TenantOperationWindow" : {
+        "type" : "object",
+        "properties" : {
+          "from" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：from",
+            "format" : "date-time"
+          },
+          "to" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：to",
+            "format" : "date-time"
+          },
+          "count" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：count"
+          },
+          "failures" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：failures"
+          },
+          "requestsPerSecond" : {
+            "type" : "number",
+            "description" : "实际响应/请求字段：requestsPerSecond",
+            "format" : "double"
+          },
+          "p95ElapsedUs" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：p95ElapsedUs"
+          },
+          "scope" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：scope"
+          }
+        }
+      },
+      "TenantOperationEvent" : {
+        "type" : "object",
+        "properties" : {
+          "id" : {
+            "type" : "string",
+            "description" : "对象不可变UUID；与业务编码区分"
+          },
+          "observedAt" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：observedAt",
+            "format" : "date-time"
+          },
+          "traceId" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：traceId",
+            "format" : "uuid"
+          },
+          "correlationId" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：correlationId",
+            "format" : "uuid"
+          },
+          "spanId" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：spanId",
+            "format" : "uuid"
+          },
+          "causeId" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：causeId",
+            "format" : "uuid"
+          },
+          "operation" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：operation",
+            "enum" : [ "HTTP", "SEARCH", "SOLVE", "VERIFY", "BOOKING", "OUTBOX", "MQ", "INBOX", "NOTICE", "AGENT", "TOOL" ]
+          },
+          "stage" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：stage",
+            "enum" : [ "START", "FINISH", "FILTER", "SOLVE", "VERIFY", "COMMIT", "PUBLISH", "RECEIVE", "RESULT" ]
+          },
+          "outcome" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：outcome",
+            "enum" : [ "OK", "COMMITTED", "REPLAY", "REJECTED", "FAILED", "UNKNOWN", "DEDUPLICATED", "DEGRADED" ]
+          },
+          "reasonCode" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：reasonCode",
+            "enum" : [ "NONE", "CONFLICT", "BUSY", "UNAVAILABLE", "LEGACY", "DENIED", "INVALID", "BUSINESS", "UNKNOWN" ]
+          },
+          "elapsedUs" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：elapsedUs"
+          },
+          "candidateCount" : {
+            "type" : "integer",
+            "description" : "实际响应/请求字段：candidateCount",
+            "format" : "int32"
+          }
+        }
+      },
+      "TenantOperationPage" : {
+        "type" : "object",
+        "properties" : {
+          "items" : {
+            "type" : "array",
+            "description" : "本页对象列表；多次分页不是一致快照",
+            "items" : {
+              "$ref" : "#/components/schemas/TenantOperationEvent"
+            }
+          },
+          "nextCursor" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：nextCursor"
+          },
+          "from" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：from",
+            "format" : "date-time"
+          },
+          "to" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：to",
+            "format" : "date-time"
+          },
+          "scope" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：scope"
+          }
+        }
+      },
+      "PatientNoticeItem" : {
+        "type" : "object",
+        "properties" : {
+          "id" : {
+            "type" : "string",
+            "description" : "对象不可变UUID；与业务编码区分",
+            "format" : "uuid"
+          },
+          "kind" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：kind"
+          },
+          "topicType" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：topicType"
+          },
+          "objectId" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：objectId",
+            "format" : "uuid"
+          },
+          "objectVersion" : {
+            "pattern" : "^[1-9][0-9]*$",
+            "type" : "string",
+            "description" : "十进制字符串版本",
+            "example" : "1"
+          },
+          "deliveredAt" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：deliveredAt",
+            "format" : "date-time"
+          },
+          "readAt" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：readAt",
+            "format" : "date-time",
+            "nullable" : true
+          },
+          "correctionOf" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：correctionOf",
+            "format" : "uuid",
+            "nullable" : true
+          },
+          "current" : {
+            "type" : "boolean",
+            "description" : "实际响应/请求字段：current"
+          },
+          "display" : {
+            "type" : "object",
+            "additionalProperties" : {
+              "type" : "object"
+            },
+            "description" : "实际响应/请求字段：display"
+          }
+        }
+      },
+      "PatientNoticePage" : {
+        "type" : "object",
+        "properties" : {
+          "items" : {
+            "type" : "array",
+            "description" : "本页对象列表；多次分页不是一致快照",
+            "items" : {
+              "$ref" : "#/components/schemas/PatientNoticeItem"
+            }
+          },
+          "nextCursor" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：nextCursor",
+            "nullable" : true
+          },
+          "unreadCount" : {
+            "type" : "integer",
+            "description" : "实际响应/请求字段：unreadCount",
+            "format" : "int64"
+          }
+        }
+      },
+      "NotificationFailureItem" : {
+        "type" : "object",
+        "properties" : {
+          "jobRef" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：jobRef",
+            "format" : "uuid"
+          },
+          "kind" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：kind"
+          },
+          "state" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：state"
+          },
+          "attempts" : {
+            "type" : "integer",
+            "description" : "实际响应/请求字段：attempts",
+            "format" : "int32"
+          },
+          "fence" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：fence"
+          },
+          "reason" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：reason"
+          },
+          "canRetry" : {
+            "type" : "boolean",
+            "description" : "实际响应/请求字段：canRetry"
+          },
+          "dueAt" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：dueAt",
+            "format" : "date-time"
+          },
+          "createdAt" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：createdAt",
+            "format" : "date-time"
+          }
+        }
+      },
+      "NotificationFailurePage" : {
+        "type" : "object",
+        "properties" : {
+          "items" : {
+            "type" : "array",
+            "description" : "本页对象列表；多次分页不是一致快照",
+            "items" : {
+              "$ref" : "#/components/schemas/NotificationFailureItem"
+            }
+          },
+          "nextCursor" : {
+            "type" : "string",
+            "description" : "实际响应/请求字段：nextCursor",
+            "nullable" : true
+          }
+        }
+      },
       "PatientChangeItemView" : {
         "type" : "object",
         "properties" : {
@@ -15569,6 +17035,17 @@
             "items" : {
               "type" : "string"
             }
+          }
+        }
+      },
+      "SseEmitter" : {
+        "type" : "object",
+        "properties" : {
+          "timeout" : {
+            "type" : "integer",
+            "description" : "实际响应/请求字段：timeout",
+            "format" : "int64",
+            "nullable" : true
           }
         }
       },
@@ -16518,110 +17995,25 @@
         "required" : [ "combinations", "dependencies", "equipment", "exam", "formatVersion", "offsets", "roomQuantity", "staff", "substitutions" ],
         "type" : "object",
         "properties" : {
-          "offsets" : {
+          "staff" : {
             "type" : "array",
-            "description" : "实际响应/请求字段：offsets",
+            "description" : "实际响应/请求字段：staff",
             "items" : {
-              "required" : [ "after_seconds", "before_seconds", "resource_kind" ],
+              "required" : [ "kind", "quantity" ],
               "type" : "object",
               "properties" : {
-                "after_seconds" : {
-                  "minimum" : 0,
-                  "type" : "integer",
-                  "format" : "int32"
-                },
-                "resource_kind" : {
+                "kind" : {
                   "type" : "string",
-                  "enum" : [ "EQUIPMENT", "STAFF", "ROOM", "PATIENT" ]
+                  "enum" : [ "DOCTOR", "TECHNICIAN" ]
                 },
-                "before_seconds" : {
-                  "minimum" : 0,
+                "quantity" : {
+                  "minimum" : 1,
                   "type" : "integer",
                   "format" : "int32"
                 }
               },
               "additionalProperties" : false
             }
-          },
-          "roomQuantity" : {
-            "maximum" : 100,
-            "minimum" : 0,
-            "type" : "integer",
-            "format" : "int32"
-          },
-          "combinations" : {
-            "type" : "array",
-            "description" : "实际响应/请求字段：combinations",
-            "items" : {
-              "required" : [ "equipmentIds", "id", "roomIds", "staffResourceIds" ],
-              "type" : "object",
-              "properties" : {
-                "equipmentIds" : {
-                  "type" : "array",
-                  "items" : {
-                    "type" : "string",
-                    "format" : "uuid"
-                  }
-                },
-                "id" : {
-                  "type" : "string",
-                  "format" : "uuid"
-                },
-                "staffResourceIds" : {
-                  "type" : "array",
-                  "items" : {
-                    "type" : "string",
-                    "format" : "uuid"
-                  }
-                },
-                "roomIds" : {
-                  "type" : "array",
-                  "items" : {
-                    "type" : "string",
-                    "format" : "uuid"
-                  }
-                }
-              },
-              "additionalProperties" : false
-            }
-          },
-          "exam" : {
-            "required" : [ "category_code", "code", "description", "id", "name", "service_duration_seconds", "tenant_id", "version" ],
-            "type" : "object",
-            "properties" : {
-              "service_duration_seconds" : {
-                "minimum" : 1,
-                "type" : "integer",
-                "format" : "int32"
-              },
-              "version" : {
-                "minimum" : 1,
-                "type" : "integer",
-                "format" : "int64"
-              },
-              "id" : {
-                "type" : "string",
-                "format" : "uuid"
-              },
-              "name" : {
-                "type" : "string"
-              },
-              "code" : {
-                "type" : "string"
-              },
-              "category_code" : {
-                "type" : "string"
-              },
-              "description" : {
-                "type" : "string"
-              },
-              "tenant_id" : {
-                "type" : "string",
-                "format" : "uuid"
-              }
-            },
-            "additionalProperties" : false,
-            "description" : "实际响应/请求字段：exam"
           },
           "dependencies" : {
             "type" : "array",
@@ -16643,75 +18035,106 @@
               "additionalProperties" : false
             }
           },
-          "staff" : {
+          "exam" : {
+            "required" : [ "category_code", "code", "description", "id", "name", "service_duration_seconds", "tenant_id", "version" ],
+            "type" : "object",
+            "properties" : {
+              "version" : {
+                "minimum" : 1,
+                "type" : "integer",
+                "format" : "int64"
+              },
+              "service_duration_seconds" : {
+                "minimum" : 1,
+                "type" : "integer",
+                "format" : "int32"
+              },
+              "tenant_id" : {
+                "type" : "string",
+                "format" : "uuid"
+              },
+              "description" : {
+                "type" : "string"
+              },
+              "category_code" : {
+                "type" : "string"
+              },
+              "code" : {
+                "type" : "string"
+              },
+              "name" : {
+                "type" : "string"
+              },
+              "id" : {
+                "type" : "string",
+                "format" : "uuid"
+              }
+            },
+            "additionalProperties" : false,
+            "description" : "实际响应/请求字段：exam"
+          },
+          "combinations" : {
             "type" : "array",
-            "description" : "实际响应/请求字段：staff",
+            "description" : "实际响应/请求字段：combinations",
             "items" : {
-              "required" : [ "kind", "quantity" ],
+              "required" : [ "equipmentIds", "id", "roomIds", "staffResourceIds" ],
               "type" : "object",
               "properties" : {
-                "quantity" : {
-                  "minimum" : 1,
-                  "type" : "integer",
-                  "format" : "int32"
+                "staffResourceIds" : {
+                  "type" : "array",
+                  "items" : {
+                    "type" : "string",
+                    "format" : "uuid"
+                  }
                 },
-                "kind" : {
+                "id" : {
                   "type" : "string",
-                  "enum" : [ "DOCTOR", "TECHNICIAN" ]
+                  "format" : "uuid"
+                },
+                "equipmentIds" : {
+                  "type" : "array",
+                  "items" : {
+                    "type" : "string",
+                    "format" : "uuid"
+                  }
+                },
+                "roomIds" : {
+                  "type" : "array",
+                  "items" : {
+                    "type" : "string",
+                    "format" : "uuid"
+                  }
                 }
               },
               "additionalProperties" : false
             }
           },
-          "formatVersion" : {
-            "maximum" : 1,
-            "minimum" : 1,
+          "roomQuantity" : {
+            "maximum" : 100,
+            "minimum" : 0,
             "type" : "integer",
-            "description" : "实际响应/请求字段：formatVersion",
             "format" : "int32"
           },
-          "substitutions" : {
+          "offsets" : {
             "type" : "array",
-            "description" : "实际响应/请求字段：substitutions",
+            "description" : "实际响应/请求字段：offsets",
             "items" : {
-              "required" : [ "combination_id", "resource_kind", "source_equipment_id", "source_id", "source_staff_id", "target_equipment_id", "target_id", "target_staff_id" ],
+              "required" : [ "after_seconds", "before_seconds", "resource_kind" ],
               "type" : "object",
               "properties" : {
                 "resource_kind" : {
                   "type" : "string",
-                  "enum" : [ "EQUIPMENT", "STAFF" ]
+                  "enum" : [ "EQUIPMENT", "STAFF", "ROOM", "PATIENT" ]
                 },
-                "target_staff_id" : {
-                  "type" : "string",
-                  "format" : "uuid",
-                  "nullable" : true
+                "after_seconds" : {
+                  "minimum" : 0,
+                  "type" : "integer",
+                  "format" : "int32"
                 },
-                "target_id" : {
-                  "type" : "string",
-                  "format" : "uuid"
-                },
-                "target_equipment_id" : {
-                  "type" : "string",
-                  "format" : "uuid",
-                  "nullable" : true
-                },
-                "combination_id" : {
-                  "type" : "string",
-                  "format" : "uuid"
-                },
-                "source_staff_id" : {
-                  "type" : "string",
-                  "format" : "uuid",
-                  "nullable" : true
-                },
-                "source_id" : {
-                  "type" : "string",
-                  "format" : "uuid"
-                },
-                "source_equipment_id" : {
-                  "type" : "string",
-                  "format" : "uuid",
-                  "nullable" : true
+                "before_seconds" : {
+                  "minimum" : 0,
+                  "type" : "integer",
+                  "format" : "int32"
                 }
               },
               "additionalProperties" : false
@@ -16724,17 +18147,71 @@
               "required" : [ "capability_code", "quantity" ],
               "type" : "object",
               "properties" : {
+                "capability_code" : {
+                  "type" : "string"
+                },
                 "quantity" : {
                   "minimum" : 1,
                   "type" : "integer",
                   "format" : "int32"
-                },
-                "capability_code" : {
-                  "type" : "string"
                 }
               },
               "additionalProperties" : false
             }
+          },
+          "substitutions" : {
+            "type" : "array",
+            "description" : "实际响应/请求字段：substitutions",
+            "items" : {
+              "required" : [ "combination_id", "resource_kind", "source_equipment_id", "source_id", "source_staff_id", "target_equipment_id", "target_id", "target_staff_id" ],
+              "type" : "object",
+              "properties" : {
+                "target_id" : {
+                  "type" : "string",
+                  "format" : "uuid"
+                },
+                "target_staff_id" : {
+                  "type" : "string",
+                  "format" : "uuid",
+                  "nullable" : true
+                },
+                "resource_kind" : {
+                  "type" : "string",
+                  "enum" : [ "EQUIPMENT", "STAFF" ]
+                },
+                "source_equipment_id" : {
+                  "type" : "string",
+                  "format" : "uuid",
+                  "nullable" : true
+                },
+                "source_id" : {
+                  "type" : "string",
+                  "format" : "uuid"
+                },
+                "source_staff_id" : {
+                  "type" : "string",
+                  "format" : "uuid",
+                  "nullable" : true
+                },
+                "combination_id" : {
+                  "type" : "string",
+                  "format" : "uuid"
+                },
+                "target_equipment_id" : {
+                  "type" : "string",
+                  "format" : "uuid",
+                  "nullable" : true
+                }
+              },
+              "additionalProperties" : false
+            }
+          },
+          "formatVersion" : {
+            "maximum" : 1,
+            "minimum" : 1,
+            "type" : "integer",
+            "description" : "实际响应/请求字段：formatVersion",
+            "format" : "int32"
           }
         },
         "additionalProperties" : false
@@ -16743,48 +18220,10 @@
         "required" : [ "cancellation_allowed", "cancellation_notice_seconds", "existing_booking_waitlist_allowed", "first_date", "invitation_ttl_seconds", "last_date", "max_lead_seconds", "min_lead_seconds", "reschedule_allowed", "reschedule_notice_seconds", "waitlist_allowed", "waitlist_notice_seconds", "waitlist_order", "zone_id" ],
         "type" : "object",
         "properties" : {
-          "min_lead_seconds" : {
-            "maximum" : 2147483647,
-            "minimum" : 0,
-            "type" : "integer",
-            "description" : "实际响应/请求字段：min_lead_seconds",
-            "format" : "int32"
-          },
-          "waitlist_allowed" : {
-            "type" : "boolean",
-            "description" : "实际响应/请求字段：waitlist_allowed"
-          },
-          "waitlist_order" : {
+          "last_date" : {
             "type" : "string",
-            "description" : "实际响应/请求字段：waitlist_order",
-            "enum" : [ "REGISTRATION_ORDER", "AUTHORIZED_PRIORITY_THEN_REGISTRATION" ]
-          },
-          "cancellation_notice_seconds" : {
-            "maximum" : 2147483647,
-            "minimum" : 0,
-            "type" : "integer",
-            "description" : "实际响应/请求字段：cancellation_notice_seconds",
-            "format" : "int32"
-          },
-          "invitation_ttl_seconds" : {
-            "maximum" : 2147483647,
-            "minimum" : 1,
-            "type" : "integer",
-            "description" : "实际响应/请求字段：invitation_ttl_seconds",
-            "format" : "int32"
-          },
-          "first_date" : {
-            "type" : "string",
-            "description" : "允许服务开始的首日，包含",
+            "description" : "允许服务开始的末日，包含；不得早于首日",
             "format" : "date"
-          },
-          "existing_booking_waitlist_allowed" : {
-            "type" : "boolean",
-            "description" : "实际响应/请求字段：existing_booking_waitlist_allowed"
-          },
-          "cancellation_allowed" : {
-            "type" : "boolean",
-            "description" : "实际响应/请求字段：cancellation_allowed"
           },
           "max_lead_seconds" : {
             "maximum" : 2147483647,
@@ -16793,14 +18232,59 @@
             "description" : "实际响应/请求字段：max_lead_seconds",
             "format" : "int32"
           },
-          "last_date" : {
+          "cancellation_allowed" : {
+            "type" : "boolean",
+            "description" : "实际响应/请求字段：cancellation_allowed"
+          },
+          "existing_booking_waitlist_allowed" : {
+            "type" : "boolean",
+            "description" : "实际响应/请求字段：existing_booking_waitlist_allowed"
+          },
+          "first_date" : {
             "type" : "string",
-            "description" : "允许服务开始的末日，包含；不得早于首日",
+            "description" : "允许服务开始的首日，包含",
             "format" : "date"
           },
-          "zone_id" : {
+          "invitation_ttl_seconds" : {
+            "maximum" : 2147483647,
+            "minimum" : 1,
+            "type" : "integer",
+            "description" : "实际响应/请求字段：invitation_ttl_seconds",
+            "format" : "int32"
+          },
+          "cancellation_notice_seconds" : {
+            "maximum" : 2147483647,
+            "minimum" : 0,
+            "type" : "integer",
+            "description" : "实际响应/请求字段：cancellation_notice_seconds",
+            "format" : "int32"
+          },
+          "waitlist_order" : {
             "type" : "string",
-            "description" : "IANA ZoneId，不接受固定偏移字符串"
+            "description" : "实际响应/请求字段：waitlist_order",
+            "enum" : [ "REGISTRATION_ORDER", "AUTHORIZED_PRIORITY_THEN_REGISTRATION" ]
+          },
+          "waitlist_allowed" : {
+            "type" : "boolean",
+            "description" : "实际响应/请求字段：waitlist_allowed"
+          },
+          "min_lead_seconds" : {
+            "maximum" : 2147483647,
+            "minimum" : 0,
+            "type" : "integer",
+            "description" : "实际响应/请求字段：min_lead_seconds",
+            "format" : "int32"
+          },
+          "reschedule_notice_seconds" : {
+            "maximum" : 2147483647,
+            "minimum" : 0,
+            "type" : "integer",
+            "description" : "实际响应/请求字段：reschedule_notice_seconds",
+            "format" : "int32"
+          },
+          "reschedule_allowed" : {
+            "type" : "boolean",
+            "description" : "实际响应/请求字段：reschedule_allowed"
           },
           "waitlist_notice_seconds" : {
             "maximum" : 2147483647,
@@ -16809,16 +18293,9 @@
             "description" : "实际响应/请求字段：waitlist_notice_seconds",
             "format" : "int32"
           },
-          "reschedule_allowed" : {
-            "type" : "boolean",
-            "description" : "实际响应/请求字段：reschedule_allowed"
-          },
-          "reschedule_notice_seconds" : {
-            "maximum" : 2147483647,
-            "minimum" : 0,
-            "type" : "integer",
-            "description" : "实际响应/请求字段：reschedule_notice_seconds",
-            "format" : "int32"
+          "zone_id" : {
+            "type" : "string",
+            "description" : "IANA ZoneId，不接受固定偏移字符串"
           }
         },
         "additionalProperties" : false,
@@ -16828,110 +18305,25 @@
         "required" : [ "bookingPolicy", "combinations", "consumableNeeds", "dependencies", "equipment", "exam", "formatVersion", "offsets", "roomQuantity", "staff", "substitutions" ],
         "type" : "object",
         "properties" : {
-          "offsets" : {
+          "staff" : {
             "type" : "array",
-            "description" : "实际响应/请求字段：offsets",
+            "description" : "实际响应/请求字段：staff",
             "items" : {
-              "required" : [ "after_seconds", "before_seconds", "resource_kind" ],
+              "required" : [ "kind", "quantity" ],
               "type" : "object",
               "properties" : {
-                "after_seconds" : {
-                  "minimum" : 0,
-                  "type" : "integer",
-                  "format" : "int32"
-                },
-                "resource_kind" : {
+                "kind" : {
                   "type" : "string",
-                  "enum" : [ "EQUIPMENT", "STAFF", "ROOM", "PATIENT" ]
+                  "enum" : [ "DOCTOR", "TECHNICIAN" ]
                 },
-                "before_seconds" : {
-                  "minimum" : 0,
+                "quantity" : {
+                  "minimum" : 1,
                   "type" : "integer",
                   "format" : "int32"
                 }
               },
               "additionalProperties" : false
             }
-          },
-          "roomQuantity" : {
-            "maximum" : 100,
-            "minimum" : 0,
-            "type" : "integer",
-            "format" : "int32"
-          },
-          "combinations" : {
-            "type" : "array",
-            "description" : "实际响应/请求字段：combinations",
-            "items" : {
-              "required" : [ "equipmentIds", "id", "roomIds", "staffResourceIds" ],
-              "type" : "object",
-              "properties" : {
-                "equipmentIds" : {
-                  "type" : "array",
-                  "items" : {
-                    "type" : "string",
-                    "format" : "uuid"
-                  }
-                },
-                "id" : {
-                  "type" : "string",
-                  "format" : "uuid"
-                },
-                "staffResourceIds" : {
-                  "type" : "array",
-                  "items" : {
-                    "type" : "string",
-                    "format" : "uuid"
-                  }
-                },
-                "roomIds" : {
-                  "type" : "array",
-                  "items" : {
-                    "type" : "string",
-                    "format" : "uuid"
-                  }
-                }
-              },
-              "additionalProperties" : false
-            }
-          },
-          "exam" : {
-            "required" : [ "category_code", "code", "description", "id", "name", "service_duration_seconds", "tenant_id", "version" ],
-            "type" : "object",
-            "properties" : {
-              "service_duration_seconds" : {
-                "minimum" : 1,
-                "type" : "integer",
-                "format" : "int32"
-              },
-              "version" : {
-                "minimum" : 1,
-                "type" : "integer",
-                "format" : "int64"
-              },
-              "id" : {
-                "type" : "string",
-                "format" : "uuid"
-              },
-              "name" : {
-                "type" : "string"
-              },
-              "code" : {
-                "type" : "string"
-              },
-              "category_code" : {
-                "type" : "string"
-              },
-              "description" : {
-                "type" : "string"
-              },
-              "tenant_id" : {
-                "type" : "string",
-                "format" : "uuid"
-              }
-            },
-            "additionalProperties" : false,
-            "description" : "实际响应/请求字段：exam"
           },
           "dependencies" : {
             "type" : "array",
@@ -16953,21 +18345,172 @@
               "additionalProperties" : false
             }
           },
-          "staff" : {
+          "exam" : {
+            "required" : [ "category_code", "code", "description", "id", "name", "service_duration_seconds", "tenant_id", "version" ],
+            "type" : "object",
+            "properties" : {
+              "version" : {
+                "minimum" : 1,
+                "type" : "integer",
+                "format" : "int64"
+              },
+              "service_duration_seconds" : {
+                "minimum" : 1,
+                "type" : "integer",
+                "format" : "int32"
+              },
+              "tenant_id" : {
+                "type" : "string",
+                "format" : "uuid"
+              },
+              "description" : {
+                "type" : "string"
+              },
+              "category_code" : {
+                "type" : "string"
+              },
+              "code" : {
+                "type" : "string"
+              },
+              "name" : {
+                "type" : "string"
+              },
+              "id" : {
+                "type" : "string",
+                "format" : "uuid"
+              }
+            },
+            "additionalProperties" : false,
+            "description" : "实际响应/请求字段：exam"
+          },
+          "combinations" : {
             "type" : "array",
-            "description" : "实际响应/请求字段：staff",
+            "description" : "实际响应/请求字段：combinations",
             "items" : {
-              "required" : [ "kind", "quantity" ],
+              "required" : [ "equipmentIds", "id", "roomIds", "staffResourceIds" ],
               "type" : "object",
               "properties" : {
+                "staffResourceIds" : {
+                  "type" : "array",
+                  "items" : {
+                    "type" : "string",
+                    "format" : "uuid"
+                  }
+                },
+                "id" : {
+                  "type" : "string",
+                  "format" : "uuid"
+                },
+                "equipmentIds" : {
+                  "type" : "array",
+                  "items" : {
+                    "type" : "string",
+                    "format" : "uuid"
+                  }
+                },
+                "roomIds" : {
+                  "type" : "array",
+                  "items" : {
+                    "type" : "string",
+                    "format" : "uuid"
+                  }
+                }
+              },
+              "additionalProperties" : false
+            }
+          },
+          "roomQuantity" : {
+            "maximum" : 100,
+            "minimum" : 0,
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "offsets" : {
+            "type" : "array",
+            "description" : "实际响应/请求字段：offsets",
+            "items" : {
+              "required" : [ "after_seconds", "before_seconds", "resource_kind" ],
+              "type" : "object",
+              "properties" : {
+                "resource_kind" : {
+                  "type" : "string",
+                  "enum" : [ "EQUIPMENT", "STAFF", "ROOM", "PATIENT" ]
+                },
+                "after_seconds" : {
+                  "minimum" : 0,
+                  "type" : "integer",
+                  "format" : "int32"
+                },
+                "before_seconds" : {
+                  "minimum" : 0,
+                  "type" : "integer",
+                  "format" : "int32"
+                }
+              },
+              "additionalProperties" : false
+            }
+          },
+          "equipment" : {
+            "type" : "array",
+            "description" : "实际响应/请求字段：equipment",
+            "items" : {
+              "required" : [ "capability_code", "quantity" ],
+              "type" : "object",
+              "properties" : {
+                "capability_code" : {
+                  "type" : "string"
+                },
                 "quantity" : {
                   "minimum" : 1,
                   "type" : "integer",
                   "format" : "int32"
-                },
-                "kind" : {
+                }
+              },
+              "additionalProperties" : false
+            }
+          },
+          "substitutions" : {
+            "type" : "array",
+            "description" : "实际响应/请求字段：substitutions",
+            "items" : {
+              "required" : [ "combination_id", "resource_kind", "source_equipment_id", "source_id", "source_staff_id", "target_equipment_id", "target_id", "target_staff_id" ],
+              "type" : "object",
+              "properties" : {
+                "target_id" : {
                   "type" : "string",
-                  "enum" : [ "DOCTOR", "TECHNICIAN" ]
+                  "format" : "uuid"
+                },
+                "target_staff_id" : {
+                  "type" : "string",
+                  "format" : "uuid",
+                  "nullable" : true
+                },
+                "resource_kind" : {
+                  "type" : "string",
+                  "enum" : [ "EQUIPMENT", "STAFF" ]
+                },
+                "source_equipment_id" : {
+                  "type" : "string",
+                  "format" : "uuid",
+                  "nullable" : true
+                },
+                "source_id" : {
+                  "type" : "string",
+                  "format" : "uuid"
+                },
+                "source_staff_id" : {
+                  "type" : "string",
+                  "format" : "uuid",
+                  "nullable" : true
+                },
+                "combination_id" : {
+                  "type" : "string",
+                  "format" : "uuid"
+                },
+                "target_equipment_id" : {
+                  "type" : "string",
+                  "format" : "uuid",
+                  "nullable" : true
                 }
               },
               "additionalProperties" : false
@@ -16980,72 +18523,6 @@
             "description" : "实际响应/请求字段：formatVersion",
             "format" : "int32"
           },
-          "substitutions" : {
-            "type" : "array",
-            "description" : "实际响应/请求字段：substitutions",
-            "items" : {
-              "required" : [ "combination_id", "resource_kind", "source_equipment_id", "source_id", "source_staff_id", "target_equipment_id", "target_id", "target_staff_id" ],
-              "type" : "object",
-              "properties" : {
-                "resource_kind" : {
-                  "type" : "string",
-                  "enum" : [ "EQUIPMENT", "STAFF" ]
-                },
-                "target_staff_id" : {
-                  "type" : "string",
-                  "format" : "uuid",
-                  "nullable" : true
-                },
-                "target_id" : {
-                  "type" : "string",
-                  "format" : "uuid"
-                },
-                "target_equipment_id" : {
-                  "type" : "string",
-                  "format" : "uuid",
-                  "nullable" : true
-                },
-                "combination_id" : {
-                  "type" : "string",
-                  "format" : "uuid"
-                },
-                "source_staff_id" : {
-                  "type" : "string",
-                  "format" : "uuid",
-                  "nullable" : true
-                },
-                "source_id" : {
-                  "type" : "string",
-                  "format" : "uuid"
-                },
-                "source_equipment_id" : {
-                  "type" : "string",
-                  "format" : "uuid",
-                  "nullable" : true
-                }
-              },
-              "additionalProperties" : false
-            }
-          },
-          "equipment" : {
-            "type" : "array",
-            "description" : "实际响应/请求字段：equipment",
-            "items" : {
-              "required" : [ "capability_code", "quantity" ],
-              "type" : "object",
-              "properties" : {
-                "quantity" : {
-                  "minimum" : 1,
-                  "type" : "integer",
-                  "format" : "int32"
-                },
-                "capability_code" : {
-                  "type" : "string"
-                }
-              },
-              "additionalProperties" : false
-            }
-          },
           "bookingPolicy" : {
             "$ref" : "#/components/schemas/PublishedExamBookingPolicyV2"
           },
@@ -17056,15 +18533,15 @@
               "required" : [ "consumable_id", "quantity" ],
               "type" : "object",
               "properties" : {
-                "consumable_id" : {
-                  "type" : "string",
-                  "format" : "uuid"
-                },
                 "quantity" : {
                   "maximum" : 1000000000,
                   "minimum" : 1,
                   "type" : "integer",
                   "format" : "int32"
+                },
+                "consumable_id" : {
+                  "type" : "string",
+                  "format" : "uuid"
                 }
               },
               "additionalProperties" : false
@@ -17072,6 +18549,98 @@
           }
         },
         "additionalProperties" : false
+      },
+      "PatientNoticeError" : {
+        "required" : [ "code", "message" ],
+        "type" : "object",
+        "properties" : {
+          "code" : {
+            "pattern" : "^[A-Z_]+$",
+            "type" : "string"
+          },
+          "message" : {
+            "type" : "string"
+          }
+        }
+      },
+      "NotificationRetryRequest" : {
+        "required" : [ "expectedFence" ],
+        "type" : "object",
+        "properties" : {
+          "expectedFence" : {
+            "pattern" : "0|[1-9][0-9]{0,18}",
+            "type" : "string",
+            "description" : "精确int64十进制字符串，不接受JSON数值"
+          }
+        },
+        "additionalProperties" : false
+      },
+      "SolveProgressSnapshot" : {
+        "required" : [ "code", "headSeq", "kind", "state", "streamId", "terminal" ],
+        "type" : "object",
+        "properties" : {
+          "kind" : {
+            "type" : "string",
+            "enum" : [ "BOOKING", "RECOVERY" ]
+          },
+          "streamId" : {
+            "type" : "string",
+            "format" : "uuid"
+          },
+          "headSeq" : {
+            "pattern" : "[1-9][0-9]{0,18}",
+            "type" : "string"
+          },
+          "state" : {
+            "type" : "string",
+            "enum" : [ "SOLVING", "VERIFYING", "PLANS_READY", "NO_MATCH", "UNKNOWN", "FAILED", "INTERRUPTED", "QUEUED", "RUNNING", "READY", "PARTIAL", "MANUAL_REQUIRED", "STALE", "SUPERSEDED" ]
+          },
+          "terminal" : {
+            "type" : "boolean"
+          },
+          "code" : {
+            "type" : "string",
+            "enum" : [ "STATE_COMMITTED", "REQUERY_REQUIRED" ]
+          }
+        },
+        "additionalProperties" : false
+      },
+      "SolveProgressEvent" : {
+        "required" : [ "code", "occurredAt", "phase", "seq" ],
+        "type" : "object",
+        "properties" : {
+          "seq" : {
+            "pattern" : "[1-9][0-9]{0,18}",
+            "type" : "string"
+          },
+          "phase" : {
+            "type" : "string",
+            "enum" : [ "SOLVING", "VERIFYING", "PLANS_READY", "NO_MATCH", "UNKNOWN", "FAILED", "INTERRUPTED", "QUEUED", "RUNNING", "READY", "PARTIAL", "MANUAL_REQUIRED", "STALE", "SUPERSEDED" ]
+          },
+          "code" : {
+            "type" : "string",
+            "enum" : [ "STATE_COMMITTED", "TAKEOVER", "BASELINE", "REQUERY_REQUIRED" ]
+          },
+          "occurredAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        },
+        "additionalProperties" : false
+      },
+      "OverloadAdmissionError" : {
+        "type" : "object",
+        "properties" : {
+          "code" : {
+            "type" : "string"
+          },
+          "reason" : {
+            "type" : "string"
+          },
+          "message" : {
+            "type" : "string"
+          }
+        }
       }
     },
     "securitySchemes" : {

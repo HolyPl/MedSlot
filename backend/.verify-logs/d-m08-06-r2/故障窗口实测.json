@@ -1,0 +1,768 @@
+{
+  "source": "14-final-windows.log",
+  "samples": 60,
+  "cells": {
+    "CREATE_HOLD/BEFORE_AUTHORIZATION": [
+      1,
+      2,
+      3
+    ],
+    "CONFIRM/BEFORE_AUTHORIZATION": [
+      1,
+      2,
+      3
+    ],
+    "RESCHEDULE/BEFORE_AUTHORIZATION": [
+      1,
+      2,
+      3
+    ],
+    "CANCEL/BEFORE_AUTHORIZATION": [
+      1,
+      2,
+      3
+    ],
+    "CREATE_HOLD/AFTER_AUTHORIZATION": [
+      1,
+      2,
+      3
+    ],
+    "CONFIRM/AFTER_AUTHORIZATION": [
+      1,
+      2,
+      3
+    ],
+    "RESCHEDULE/AFTER_AUTHORIZATION": [
+      1,
+      2,
+      3
+    ],
+    "CANCEL/AFTER_AUTHORIZATION": [
+      1,
+      2,
+      3
+    ],
+    "CREATE_HOLD/BEFORE_TB_COMMIT": [
+      1,
+      2,
+      3
+    ],
+    "CONFIRM/BEFORE_TB_COMMIT": [
+      1,
+      2,
+      3
+    ],
+    "RESCHEDULE/BEFORE_TB_COMMIT": [
+      1,
+      2,
+      3
+    ],
+    "CANCEL/BEFORE_TB_COMMIT": [
+      1,
+      2,
+      3
+    ],
+    "CREATE_HOLD/AFTER_TB_BEFORE_T2": [
+      1,
+      2,
+      3
+    ],
+    "CONFIRM/AFTER_TB_BEFORE_T2": [
+      1,
+      2,
+      3
+    ],
+    "RESCHEDULE/AFTER_TB_BEFORE_T2": [
+      1,
+      2,
+      3
+    ],
+    "CANCEL/AFTER_TB_BEFORE_T2": [
+      1,
+      2,
+      3
+    ],
+    "CREATE_HOLD/AFTER_T2": [
+      1,
+      2,
+      3
+    ],
+    "CONFIRM/AFTER_T2": [
+      1,
+      2,
+      3
+    ],
+    "RESCHEDULE/AFTER_T2": [
+      1,
+      2,
+      3
+    ],
+    "CANCEL/AFTER_T2": [
+      1,
+      2,
+      3
+    ]
+  },
+  "cases": [
+    {
+      "action": "CREATE_HOLD",
+      "window": "BEFORE_AUTHORIZATION",
+      "trial": 1,
+      "run": "89feaa61-2b06-4d23-9280-cacfd55292a0",
+      "receiptsBefore": 0,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 0
+    },
+    {
+      "action": "CONFIRM",
+      "window": "BEFORE_AUTHORIZATION",
+      "trial": 1,
+      "run": "89feaa61-2b06-4d23-9280-cacfd55292a0",
+      "receiptsBefore": 0,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "RESCHEDULE",
+      "window": "BEFORE_AUTHORIZATION",
+      "trial": 1,
+      "run": "f7b09a5e-2e3e-41b4-a8ef-20c38cb526cb",
+      "receiptsBefore": 0,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "CANCEL",
+      "window": "BEFORE_AUTHORIZATION",
+      "trial": 1,
+      "run": "6d7bb341-a3da-4e24-b7cf-e9cbf6d5a02f",
+      "receiptsBefore": 0,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "CREATE_HOLD",
+      "window": "BEFORE_AUTHORIZATION",
+      "trial": 2,
+      "run": "56bb214a-082d-4a6f-9d8e-3d3836c83ecc",
+      "receiptsBefore": 0,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 0
+    },
+    {
+      "action": "CONFIRM",
+      "window": "BEFORE_AUTHORIZATION",
+      "trial": 2,
+      "run": "56bb214a-082d-4a6f-9d8e-3d3836c83ecc",
+      "receiptsBefore": 0,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "RESCHEDULE",
+      "window": "BEFORE_AUTHORIZATION",
+      "trial": 2,
+      "run": "d34f3b22-3d76-4838-8db8-a8e0623b92ad",
+      "receiptsBefore": 0,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "CANCEL",
+      "window": "BEFORE_AUTHORIZATION",
+      "trial": 2,
+      "run": "ad8a8f2f-3d58-42da-885e-b538c01fe56e",
+      "receiptsBefore": 0,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "CREATE_HOLD",
+      "window": "BEFORE_AUTHORIZATION",
+      "trial": 3,
+      "run": "cdff74c0-6e25-4b9c-8e0f-1d47ae3b060e",
+      "receiptsBefore": 0,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 0
+    },
+    {
+      "action": "CONFIRM",
+      "window": "BEFORE_AUTHORIZATION",
+      "trial": 3,
+      "run": "cdff74c0-6e25-4b9c-8e0f-1d47ae3b060e",
+      "receiptsBefore": 0,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "RESCHEDULE",
+      "window": "BEFORE_AUTHORIZATION",
+      "trial": 3,
+      "run": "0e43a51a-dd86-42bb-a14c-28dff5ba77bd",
+      "receiptsBefore": 0,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "CANCEL",
+      "window": "BEFORE_AUTHORIZATION",
+      "trial": 3,
+      "run": "8d952450-e364-499b-aa26-cfd9cfc0ec0d",
+      "receiptsBefore": 0,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "CREATE_HOLD",
+      "window": "AFTER_AUTHORIZATION",
+      "trial": 1,
+      "run": "b6e87b29-53dd-47a6-92ec-128eeefe2534",
+      "receiptsBefore": 0,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 0
+    },
+    {
+      "action": "CONFIRM",
+      "window": "AFTER_AUTHORIZATION",
+      "trial": 1,
+      "run": "b6e87b29-53dd-47a6-92ec-128eeefe2534",
+      "receiptsBefore": 0,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "RESCHEDULE",
+      "window": "AFTER_AUTHORIZATION",
+      "trial": 1,
+      "run": "70f47d09-fbda-41b6-ab4e-6d514f0fefd6",
+      "receiptsBefore": 0,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "CANCEL",
+      "window": "AFTER_AUTHORIZATION",
+      "trial": 1,
+      "run": "8e54594b-5f05-48c2-b015-5401b1094b04",
+      "receiptsBefore": 0,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "CREATE_HOLD",
+      "window": "AFTER_AUTHORIZATION",
+      "trial": 2,
+      "run": "ed11199b-e4de-4729-9c89-d19e44a5d1c8",
+      "receiptsBefore": 0,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 0
+    },
+    {
+      "action": "CONFIRM",
+      "window": "AFTER_AUTHORIZATION",
+      "trial": 2,
+      "run": "ed11199b-e4de-4729-9c89-d19e44a5d1c8",
+      "receiptsBefore": 0,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "RESCHEDULE",
+      "window": "AFTER_AUTHORIZATION",
+      "trial": 2,
+      "run": "3592b120-5454-4dd7-ad96-6b8ff5b9f148",
+      "receiptsBefore": 0,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "CANCEL",
+      "window": "AFTER_AUTHORIZATION",
+      "trial": 2,
+      "run": "d91d77d7-2b7c-42ca-938f-6c9cc9a12ddf",
+      "receiptsBefore": 0,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "CREATE_HOLD",
+      "window": "AFTER_AUTHORIZATION",
+      "trial": 3,
+      "run": "fbc7f76e-8640-42df-bc8a-46f16d0f3c0a",
+      "receiptsBefore": 0,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 0
+    },
+    {
+      "action": "CONFIRM",
+      "window": "AFTER_AUTHORIZATION",
+      "trial": 3,
+      "run": "fbc7f76e-8640-42df-bc8a-46f16d0f3c0a",
+      "receiptsBefore": 0,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "RESCHEDULE",
+      "window": "AFTER_AUTHORIZATION",
+      "trial": 3,
+      "run": "c82b9c1f-6d89-4a24-9179-a01100300794",
+      "receiptsBefore": 0,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "CANCEL",
+      "window": "AFTER_AUTHORIZATION",
+      "trial": 3,
+      "run": "003c9af8-ea19-44d1-b29e-41a7344f5bb0",
+      "receiptsBefore": 0,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "CREATE_HOLD",
+      "window": "BEFORE_TB_COMMIT",
+      "trial": 1,
+      "run": "cade75a4-bc1d-4bda-9b7e-9140ba5e62d6",
+      "receiptsBefore": 0,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 0
+    },
+    {
+      "action": "CONFIRM",
+      "window": "BEFORE_TB_COMMIT",
+      "trial": 1,
+      "run": "cade75a4-bc1d-4bda-9b7e-9140ba5e62d6",
+      "receiptsBefore": 0,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "RESCHEDULE",
+      "window": "BEFORE_TB_COMMIT",
+      "trial": 1,
+      "run": "07a936a5-85a8-4cea-b352-4e46bd3f127d",
+      "receiptsBefore": 0,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "CANCEL",
+      "window": "BEFORE_TB_COMMIT",
+      "trial": 1,
+      "run": "50fdf12d-a330-4482-97fe-36ebc2e9d47b",
+      "receiptsBefore": 0,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "CREATE_HOLD",
+      "window": "BEFORE_TB_COMMIT",
+      "trial": 2,
+      "run": "eb8cee93-66f5-49a9-af6f-128300c7f198",
+      "receiptsBefore": 0,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 0
+    },
+    {
+      "action": "CONFIRM",
+      "window": "BEFORE_TB_COMMIT",
+      "trial": 2,
+      "run": "eb8cee93-66f5-49a9-af6f-128300c7f198",
+      "receiptsBefore": 0,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "RESCHEDULE",
+      "window": "BEFORE_TB_COMMIT",
+      "trial": 2,
+      "run": "d241269d-e5c9-4130-b9d8-66a0cd91e352",
+      "receiptsBefore": 0,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "CANCEL",
+      "window": "BEFORE_TB_COMMIT",
+      "trial": 2,
+      "run": "c38ef3af-74f2-43eb-8126-f2efe6227278",
+      "receiptsBefore": 0,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "CREATE_HOLD",
+      "window": "BEFORE_TB_COMMIT",
+      "trial": 3,
+      "run": "3e3c16a7-d427-45f4-aa97-812e91f5c99d",
+      "receiptsBefore": 0,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 0
+    },
+    {
+      "action": "CONFIRM",
+      "window": "BEFORE_TB_COMMIT",
+      "trial": 3,
+      "run": "3e3c16a7-d427-45f4-aa97-812e91f5c99d",
+      "receiptsBefore": 0,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "RESCHEDULE",
+      "window": "BEFORE_TB_COMMIT",
+      "trial": 3,
+      "run": "eeeb7c7a-c377-4547-9a78-2ef837cff893",
+      "receiptsBefore": 0,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "CANCEL",
+      "window": "BEFORE_TB_COMMIT",
+      "trial": 3,
+      "run": "ef45f539-3ce1-40c6-8411-cb6c9108ab65",
+      "receiptsBefore": 0,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "CREATE_HOLD",
+      "window": "AFTER_TB_BEFORE_T2",
+      "trial": 1,
+      "run": "1ed87710-9b62-4e50-9d88-832e1bbb06a4",
+      "receiptsBefore": 1,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 0
+    },
+    {
+      "action": "CONFIRM",
+      "window": "AFTER_TB_BEFORE_T2",
+      "trial": 1,
+      "run": "1ed87710-9b62-4e50-9d88-832e1bbb06a4",
+      "receiptsBefore": 1,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "RESCHEDULE",
+      "window": "AFTER_TB_BEFORE_T2",
+      "trial": 1,
+      "run": "0ee92ef0-6109-4bb5-b217-fbc539ecc1db",
+      "receiptsBefore": 1,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "CANCEL",
+      "window": "AFTER_TB_BEFORE_T2",
+      "trial": 1,
+      "run": "31788dfe-1885-4a15-a37b-e24d2bb18f0a",
+      "receiptsBefore": 1,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "CREATE_HOLD",
+      "window": "AFTER_TB_BEFORE_T2",
+      "trial": 2,
+      "run": "94b47035-3efe-42eb-bace-85664e8a0cc5",
+      "receiptsBefore": 1,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 0
+    },
+    {
+      "action": "CONFIRM",
+      "window": "AFTER_TB_BEFORE_T2",
+      "trial": 2,
+      "run": "94b47035-3efe-42eb-bace-85664e8a0cc5",
+      "receiptsBefore": 1,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "RESCHEDULE",
+      "window": "AFTER_TB_BEFORE_T2",
+      "trial": 2,
+      "run": "dcf29d02-c095-4dcd-b0a3-57ba3d611e75",
+      "receiptsBefore": 1,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "CANCEL",
+      "window": "AFTER_TB_BEFORE_T2",
+      "trial": 2,
+      "run": "b8ef978e-569c-4fc0-8dcd-3adc351b3da3",
+      "receiptsBefore": 1,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "CREATE_HOLD",
+      "window": "AFTER_TB_BEFORE_T2",
+      "trial": 3,
+      "run": "3ccf743a-b96e-44d0-901f-d8df9735c6f1",
+      "receiptsBefore": 1,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 0
+    },
+    {
+      "action": "CONFIRM",
+      "window": "AFTER_TB_BEFORE_T2",
+      "trial": 3,
+      "run": "3ccf743a-b96e-44d0-901f-d8df9735c6f1",
+      "receiptsBefore": 1,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "RESCHEDULE",
+      "window": "AFTER_TB_BEFORE_T2",
+      "trial": 3,
+      "run": "1242588c-2f58-4893-9925-b69368a68f75",
+      "receiptsBefore": 1,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "CANCEL",
+      "window": "AFTER_TB_BEFORE_T2",
+      "trial": 3,
+      "run": "271901c2-77fc-4c86-95a6-3822a8b0abfb",
+      "receiptsBefore": 1,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "CREATE_HOLD",
+      "window": "AFTER_T2",
+      "trial": 1,
+      "run": "6c7c8edf-c098-455a-ac00-cb9f360236cb",
+      "receiptsBefore": 1,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 0
+    },
+    {
+      "action": "CONFIRM",
+      "window": "AFTER_T2",
+      "trial": 1,
+      "run": "6c7c8edf-c098-455a-ac00-cb9f360236cb",
+      "receiptsBefore": 1,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "RESCHEDULE",
+      "window": "AFTER_T2",
+      "trial": 1,
+      "run": "7e9b0442-7e17-44bd-a047-ca8c428c26c4",
+      "receiptsBefore": 1,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "CANCEL",
+      "window": "AFTER_T2",
+      "trial": 1,
+      "run": "748853a3-a733-4d29-b88b-fca182be3f27",
+      "receiptsBefore": 1,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "CREATE_HOLD",
+      "window": "AFTER_T2",
+      "trial": 2,
+      "run": "5636c420-ca24-4037-9bde-4d6a9a5042c2",
+      "receiptsBefore": 1,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 0
+    },
+    {
+      "action": "CONFIRM",
+      "window": "AFTER_T2",
+      "trial": 2,
+      "run": "5636c420-ca24-4037-9bde-4d6a9a5042c2",
+      "receiptsBefore": 1,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "RESCHEDULE",
+      "window": "AFTER_T2",
+      "trial": 2,
+      "run": "376bac71-dcf1-4a53-91b9-50f54f390632",
+      "receiptsBefore": 1,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "CANCEL",
+      "window": "AFTER_T2",
+      "trial": 2,
+      "run": "7745fcbd-5b84-48fc-ae6b-838f5e676aba",
+      "receiptsBefore": 1,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "CREATE_HOLD",
+      "window": "AFTER_T2",
+      "trial": 3,
+      "run": "1c9435cc-0160-4d7e-9158-8322e1159801",
+      "receiptsBefore": 1,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 0
+    },
+    {
+      "action": "CONFIRM",
+      "window": "AFTER_T2",
+      "trial": 3,
+      "run": "1c9435cc-0160-4d7e-9158-8322e1159801",
+      "receiptsBefore": 1,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "RESCHEDULE",
+      "window": "AFTER_T2",
+      "trial": 3,
+      "run": "6c6205a0-b680-489c-8c9c-f255585536a5",
+      "receiptsBefore": 1,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    },
+    {
+      "action": "CANCEL",
+      "window": "AFTER_T2",
+      "trial": 3,
+      "run": "51dd0c8c-0d98-42f0-8714-82e6dfa41a92",
+      "receiptsBefore": 1,
+      "receiptsAfter": 1,
+      "authRows": 1,
+      "holds": 1,
+      "appointments": 1
+    }
+  ]
+}

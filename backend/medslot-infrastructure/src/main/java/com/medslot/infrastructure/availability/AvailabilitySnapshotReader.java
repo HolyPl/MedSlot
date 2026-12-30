@@ -26,7 +26,7 @@ public final class AvailabilitySnapshotReader {
 
     public Snapshot read(IdentityService.ReadOnlySnapshotContext ctx, ResourceSearchRequest.Request request, SearchBudgets budgets) {
         var jdbc = ctx.jdbc();
-        var tenantId = ctx.actor().tenantId();
+        var tenantId = ctx.tenantId();
         checkDeadline(ctx);
 
         // 1. Order and exact expected revision.

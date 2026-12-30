@@ -964,12 +964,12 @@ public final class RecoveryCaseService {
             ? OffsetDateTime.ofInstant(Instant.EPOCH, ZoneOffset.UTC)
             : OffsetDateTime.ofInstant(incReportedAt, ZoneOffset.UTC);
 
-        // Explicitly exclude purpose='RECOVERY' (§1 P0)
+        // Explicitly exclude purpose='RECOVERY' (§1 P0); allow verified AGENT patient reschedules (§11.3)
         String sql = """
-            SELECT id, result_version
+            SELECT id, result_version, purpose, agent_run_id, patient_id
             FROM appointment_change
             WHERE tenant_id = ? AND appointment_id = ?
-              AND action = 'RESCHEDULE' AND purpose IN ('BOOKING', 'WAITLIST')
+              AND action = 'RESCHEDULE' AND purpose IN ('BOOKING', 'WAITLIST', 'AGENT')
               AND state = 'APPLIED' AND applied_at >= ?
               AND jsonb_exists(affected_task_ids, ?)
             """ + (requiredChangeId != null ? " AND id = ?" : "")
@@ -983,7 +983,26 @@ public final class RecoveryCaseService {
         var rows = tx.queryForList(sql, params.toArray());
         if (rows.isEmpty()) return false;
 
-        long resultVer = ((Number) rows.getFirst().get("result_version")).longValue();
+        var row = rows.getFirst();
+        if ("AGENT".equals(row.get("purpose"))) {
+            UUID agentRunId = (UUID) row.get("agent_run_id");
+            UUID chgId = (UUID) row.get("id");
+            UUID patId = (UUID) row.get("patient_id");
+            if (agentRunId == null) return false;
+            Integer verifiedAgent = tx.queryForObject("""
+                SELECT COUNT(*)
+                FROM agent_booking_action aba
+                JOIN operation_receipt r
+                  ON r.tenant_id = aba.tenant_id AND r.principal_id = aba.principal_id
+                 AND r.operation_type = 'RESCHEDULE' AND r.idempotency_key = aba.booking_key
+                WHERE aba.tenant_id = ? AND aba.run_id = ? AND aba.change_id = ?
+                  AND aba.appointment_id = ? AND aba.patient_id = ?
+                  AND aba.action_type = 'RESCHEDULE' AND aba.status = 'CONSUMED'
+                """, Integer.class, tenantId, agentRunId, chgId, apptId, patId);
+            if (verifiedAgent == null || verifiedAgent == 0) return false;
+        }
+
+        long resultVer = ((Number) row.get("result_version")).longValue();
         Integer superseded = tx.queryForObject("""
             SELECT COUNT(*) FROM appointment_change
             WHERE tenant_id = ? AND appointment_id = ? AND state = 'APPLIED'
